@@ -14,6 +14,7 @@ from numba import njit
 from .board import load_fen, START_FEN, SIDE, HALFMOVE, EN_PASSANT, CASTLING, get_piece_at
 from .constants import WHITE, BOTH
 from .bitboard import pop_count
+from .see import see
 from . import move as M
 from .movegen import generate_moves, in_check
 from .zobrist import compute_hash, make_move_hashed, unmake_move_hashed
@@ -103,7 +104,18 @@ def _order_score(pieces, state, move, tt_move, killers, ply, use_killers, histor
             victim = 0  # a pawn
         attacker = get_piece_at(pieces, M.move_source(move))
         if victim >= 0 and attacker >= 0:
-            value += 10000 + 10 * PIECE_VALUE[victim % 6] - PIECE_VALUE[attacker % 6]
+            if use_killers:
+                # V10: SEE used solely for main-search capture ordering.
+                # Losing captures follow quiet moves; no move is pruned.
+                exchange = see(pieces, state, move)
+                if exchange >= 0:
+                    value += 10000 + exchange
+                else:
+                    value -= 10000 - exchange
+            else:
+                # Preserve V9's quiescence tactical-first ordering and
+                # its legal_any early-break / stalemate behavior.
+                value += 10000 + 10 * PIECE_VALUE[victim % 6] - PIECE_VALUE[attacker % 6]
     if M.is_promotion(move):
         value += 9000 + PIECE_VALUE[M.promotion_piece(move)]
     # Killer moves are quiet moves that caused a beta cutoff at the same ply.
