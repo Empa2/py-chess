@@ -43,6 +43,7 @@ STOP_CHECK_MASK = 1023  # Poll the shared stop flag every 1024 nodes
 MAX_MOVES = 256
 PIECE_VALUE = np.array([100, 320, 330, 500, 900, 0], dtype=np.int32)
 HISTORY_MAX = 4096  # Prevent unbounded growth; history scores remain below killers.
+ASPIRATION_DELTA = 35  # Initial root window in centipawns (depth >= 2).
 
 
 # -----------------------------------------------------------------------------
@@ -264,11 +265,27 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
             stats[LEGAL_MOVES_SEARCHED] += 1
             _advance_nnue(acc, ply, ft, pieces, state, move, undo)
             hashes[ply + 1] = hash_key[0]
-            score = -_negamax(
-                pieces, occupancy, state, depth - 1, ply + 1,
-                -beta, -alpha, moves, undo, undo_hash,
-                hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
-            )
+            if legal_count == 1:
+                # First legal move: full alpha-beta window.
+                score = -_negamax(
+                    pieces, occupancy, state, depth - 1, ply + 1,
+                    -beta, -alpha, moves, undo, undo_hash,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
+                )
+            else:
+                # PVS: test later moves with a null window first.
+                score = -_negamax(
+                    pieces, occupancy, state, depth - 1, ply + 1,
+                    -alpha - 1, -alpha, moves, undo, undo_hash,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
+                )
+                # A move improving alpha but not failing high needs an exact re-search.
+                if not stop_flag[0] and alpha < score < beta:
+                    score = -_negamax(
+                        pieces, occupancy, state, depth - 1, ply + 1,
+                        -beta, -alpha, moves, undo, undo_hash,
+                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
+                    )
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
@@ -312,14 +329,14 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
 # Root search: returns both best move and evaluation
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
-def _root(pieces, occupancy, state, depth, moves, undo, undo_hash,
+def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
           hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history):
     count = generate_moves(pieces, occupancy, state, moves[0])
-    _, _, _, tt_move, _, _ = probe_tt(tt, hash_key[0], depth, -INF, INF, 0)
+    _, _, _, tt_move, _, _ = probe_tt(tt, hash_key[0], depth, alpha, beta, 0)
+    alpha_orig = alpha
     best = -INF
     best_move = 0
     legal_count = 0
-    alpha, beta = -INF, INF
     for i in range(count):
         move = _next_move(moves, 0, i, count, pieces, state, tt_move, killers, True, history)
         legal = make_move_hashed(pieces, occupancy, state, move,
@@ -328,9 +345,18 @@ def _root(pieces, occupancy, state, depth, moves, undo, undo_hash,
             legal_count += 1
             _advance_nnue(acc, 0, ft, pieces, state, move, undo)
             hashes[1] = hash_key[0]
-            score = -_negamax(pieces, occupancy, state, depth - 1, 1,
-                              -beta, -alpha, moves, undo, undo_hash,
-                              hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
+            if legal_count == 1:
+                score = -_negamax(pieces, occupancy, state, depth - 1, 1,
+                                  -beta, -alpha, moves, undo, undo_hash,
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
+            else:
+                score = -_negamax(pieces, occupancy, state, depth - 1, 1,
+                                  -alpha - 1, -alpha, moves, undo, undo_hash,
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
+                if not stop_flag[0] and alpha < score < beta:
+                    score = -_negamax(pieces, occupancy, state, depth - 1, 1,
+                                      -beta, -alpha, moves, undo, undo_hash,
+                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
@@ -339,11 +365,18 @@ def _root(pieces, occupancy, state, depth, moves, undo, undo_hash,
                            undo, undo_hash, hash_key, 0)
         if stop_flag[0]:
             return 0, 0
+        if legal and alpha >= beta:
+            break  # Root fail-high: retry with a wider window.
     if legal_count == 0:
         return 0, (
             -MATE_SCORE if in_check(state[SIDE], pieces, occupancy[BOTH]) else 0
         )
-    store_tt(tt, hash_key[0], depth, best, TT_EXACT, best_move, 0)
+    bound = (
+        TT_UPPER if best <= alpha_orig
+        else TT_LOWER if best >= beta
+        else TT_EXACT
+    )
+    store_tt(tt, hash_key[0], depth, best, bound, best_move, 0)
     return best_move, best
 
 
@@ -407,12 +440,38 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         if stop_flag[0]:
             break
         new_generation(tt)
-        mv, score = _root(
-            pieces, occupancy, state, depth, moves, undo,
-            undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
-        )
+        # A full window at depth 1, then a narrow window around the last
+        # completed score. Never center a window on a mate score.
+        previous_score = result["score"]
+        use_aspiration = depth >= 2 and abs(previous_score) < MATE_SCORE - MAX_PLY
+        delta = ASPIRATION_DELTA
+        if use_aspiration:
+            alpha = max(-INF, previous_score - delta)
+            beta = min(INF, previous_score + delta)
+        else:
+            alpha, beta = -INF, INF
+
+        # Retry the SAME depth on fail-low / fail-high. Keep TT, history,
+        # killers and statistics across retries; only a successful, fully
+        # resolved search is reported via on_depth / UCI.
+        while True:
+            mv, score = _root(
+                pieces, occupancy, state, depth, alpha, beta, moves, undo,
+                undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
+                stop_flag, killers, history,
+            )
+            if stop_flag[0]:
+                break
+            if score <= alpha and alpha > -INF:
+                delta *= 2
+                alpha = max(-INF, previous_score - delta)
+            elif score >= beta and beta < INF:
+                delta *= 2
+                beta = min(INF, previous_score + delta)
+            else:
+                break  # Exact root score (or terminal full-window bound).
         if stop_flag[0]:
-            break  # Discard interrupted iteration.
+            break  # Discard interrupted iteration and all its retries.
         elapsed = perf_counter() - t0
         snapshot = get_stats(stats, depth, elapsed)
         result.update(
