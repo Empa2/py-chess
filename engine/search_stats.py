@@ -15,7 +15,18 @@ TT_CUTOFFS = 5
 BETA_CUTOFFS = 6
 FIRST_MOVE_CUTOFFS = 7
 LEGAL_MOVES_SEARCHED = 8
-STATS_COUNT = 9
+PVS_NULL_WINDOW_SEARCHES = 9
+PVS_RESEARCHES = 10
+ASPIRATION_FAIL_LOW = 11
+ASPIRATION_FAIL_HIGH = 12
+ASPIRATION_RESEARCHES = 13
+ASPIRATION_ROOT_SEARCHES = 14
+Q_STAND_PAT_CUTOFFS = 15
+Q_BETA_CUTOFFS = 16
+QUIET_BETA_CUTOFFS = 17
+KILLER_BETA_CUTOFFS = 18
+HISTORY_BETA_CUTOFFS = 19
+STATS_COUNT = 20
 
 
 @dataclass
@@ -30,9 +41,32 @@ class SearchStats:
     beta_cutoffs: int = 0
     first_move_cutoffs: int = 0
     legal_moves_searched: int = 0
+    pvs_null_window_searches: int = 0
+    pvs_researches: int = 0
+    aspiration_fail_low: int = 0
+    aspiration_fail_high: int = 0
+    aspiration_researches: int = 0
+    aspiration_root_searches: int = 0
+    q_stand_pat_cutoffs: int = 0
+    q_beta_cutoffs: int = 0
+    quiet_beta_cutoffs: int = 0
+    killer_beta_cutoffs: int = 0
+    history_beta_cutoffs: int = 0
     depth: int = 0
     elapsed: float = 0.0
     nps: int = 0
+
+    @property
+    def qnode_ratio(self):
+        return self.qnodes / self.total_nodes if self.total_nodes else 0.0
+
+    @property
+    def pvs_research_rate(self):
+        return self.pvs_researches / self.pvs_null_window_searches if self.pvs_null_window_searches else 0.0
+
+    @property
+    def aspiration_failures(self):
+        return self.aspiration_fail_low + self.aspiration_fail_high
 
     @property
     def total_nodes(self):
@@ -64,6 +98,17 @@ def get_stats(raw, depth=0, elapsed=0.0):
         beta_cutoffs=int(raw[BETA_CUTOFFS]),
         first_move_cutoffs=int(raw[FIRST_MOVE_CUTOFFS]),
         legal_moves_searched=int(raw[LEGAL_MOVES_SEARCHED]),
+        pvs_null_window_searches=int(raw[PVS_NULL_WINDOW_SEARCHES]),
+        pvs_researches=int(raw[PVS_RESEARCHES]),
+        aspiration_fail_low=int(raw[ASPIRATION_FAIL_LOW]),
+        aspiration_fail_high=int(raw[ASPIRATION_FAIL_HIGH]),
+        aspiration_researches=int(raw[ASPIRATION_RESEARCHES]),
+        aspiration_root_searches=int(raw[ASPIRATION_ROOT_SEARCHES]),
+        q_stand_pat_cutoffs=int(raw[Q_STAND_PAT_CUTOFFS]),
+        q_beta_cutoffs=int(raw[Q_BETA_CUTOFFS]),
+        quiet_beta_cutoffs=int(raw[QUIET_BETA_CUTOFFS]),
+        killer_beta_cutoffs=int(raw[KILLER_BETA_CUTOFFS]),
+        history_beta_cutoffs=int(raw[HISTORY_BETA_CUTOFFS]),
         depth=int(depth),
         elapsed=elapsed,
         nps=int((int(raw[NODES]) + int(raw[QNODES])) / elapsed) if elapsed > 0 else 0,

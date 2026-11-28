@@ -21,6 +21,11 @@ from .nnue_accumulator import update_accumulator_stack
 from .search_stats import (
     NODES, QNODES, EVAL_CALLS, TT_PROBES, TT_HITS, TT_CUTOFFS,
     BETA_CUTOFFS, FIRST_MOVE_CUTOFFS, LEGAL_MOVES_SEARCHED,
+    PVS_NULL_WINDOW_SEARCHES, PVS_RESEARCHES,
+    ASPIRATION_FAIL_LOW, ASPIRATION_FAIL_HIGH,
+    ASPIRATION_RESEARCHES, ASPIRATION_ROOT_SEARCHES,
+    Q_STAND_PAT_CUTOFFS, Q_BETA_CUTOFFS,
+    QUIET_BETA_CUTOFFS, KILLER_BETA_CUTOFFS, HISTORY_BETA_CUTOFFS,
     create_stats, get_stats,
 )
 from .tt import (
@@ -167,6 +172,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
         stand = evaluate_accumulators(acc[ply], side, out, out_bias)
         stats[EVAL_CALLS] += 1
         if stand >= beta:
+            stats[Q_STAND_PAT_CUTOFFS] += 1
             return stand
         if stand > alpha:
             alpha = stand
@@ -201,6 +207,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                 if stop_flag[0]:
                     return 0
                 if score >= beta:
+                    stats[Q_BETA_CUTOFFS] += 1
                     return score
                 if score > alpha:
                     alpha = score
@@ -274,6 +281,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 )
             else:
                 # PVS: test later moves with a null window first.
+                stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -alpha - 1, -alpha, moves, undo, undo_hash,
@@ -281,6 +289,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 )
                 # A move improving alpha but not failing high needs an exact re-search.
                 if not stop_flag[0] and alpha < score < beta:
+                    stats[PVS_RESEARCHES] += 1
                     score = -_negamax(
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -beta, -alpha, moves, undo, undo_hash,
@@ -300,6 +309,13 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
             stats[BETA_CUTOFFS] += 1
             if legal_count == 1:
                 stats[FIRST_MOVE_CUTOFFS] += 1
+            # Count existing move-ordering categories BEFORE updating killers/history.
+            if not M.is_capture(move) and not M.is_promotion(move):
+                stats[QUIET_BETA_CUTOFFS] += 1
+                if int(move) == int(killers[ply, 0]) or int(move) == int(killers[ply, 1]):
+                    stats[KILLER_BETA_CUTOFFS] += 1
+                elif history[state[SIDE], M.move_source(move), M.move_target(move)] > 0:
+                    stats[HISTORY_BETA_CUTOFFS] += 1
             # Retain two most recent distinct quiet cutoff moves for this ply.
             if not M.is_capture(move) and not M.is_promotion(move):
                 if int(killers[ply, 0]) != int(move):
@@ -350,10 +366,12 @@ def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
                                   -beta, -alpha, moves, undo, undo_hash,
                                   hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
             else:
+                stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -alpha - 1, -alpha, moves, undo, undo_hash,
                                   hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
                 if not stop_flag[0] and alpha < score < beta:
+                    stats[PVS_RESEARCHES] += 1
                     score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                       -beta, -alpha, moves, undo, undo_hash,
                                       hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
@@ -455,6 +473,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         # killers and statistics across retries; only a successful, fully
         # resolved search is reported via on_depth / UCI.
         while True:
+            stats[ASPIRATION_ROOT_SEARCHES] += 1
             mv, score = _root(
                 pieces, occupancy, state, depth, alpha, beta, moves, undo,
                 undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
@@ -463,9 +482,13 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             if stop_flag[0]:
                 break
             if score <= alpha and alpha > -INF:
+                stats[ASPIRATION_FAIL_LOW] += 1
+                stats[ASPIRATION_RESEARCHES] += 1
                 delta *= 2
                 alpha = max(-INF, previous_score - delta)
             elif score >= beta and beta < INF:
+                stats[ASPIRATION_FAIL_HIGH] += 1
+                stats[ASPIRATION_RESEARCHES] += 1
                 delta *= 2
                 beta = min(INF, previous_score + delta)
             else:
