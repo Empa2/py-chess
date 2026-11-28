@@ -99,22 +99,21 @@ def _order_score(pieces, state, move, tt_move, killers, ply, use_killers, histor
     flag = M.move_flag(move)
     value = 0
     if M.is_capture(move):
-        target = M.move_target(move)
-        victim = get_piece_at(pieces, target)
-        if flag == M.EN_PASSANT:
-            victim = 0  # a pawn
-        attacker = get_piece_at(pieces, M.move_source(move))
-        if victim >= 0 and attacker >= 0:
-            if use_killers:
-                # V10: SEE used solely for main-search capture ordering.
-                # Losing captures follow quiet moves; no move is pruned.
-                if exchange >= 0:
-                    value += 10000 + exchange
-                else:
-                    value -= 10000 - exchange
+        if use_killers:
+            # V10.3: generated captures have a valid mover and victim.
+            # SEE is already cached by _next_move; no extra piece lookup.
+            if exchange >= 0:
+                value += 10000 + exchange
             else:
-                # Preserve V9's quiescence tactical-first ordering and
-                # its legal_any early-break / stalemate behavior.
+                value -= 10000 - exchange
+        else:
+            # Preserve quiescence MVV-LVA and tactical-first ordering.
+            target = M.move_target(move)
+            victim = get_piece_at(pieces, target)
+            if flag == M.EN_PASSANT:
+                victim = 0  # a pawn
+            attacker = get_piece_at(pieces, M.move_source(move))
+            if victim >= 0 and attacker >= 0:
                 value += 10000 + 10 * PIECE_VALUE[victim % 6] - PIECE_VALUE[attacker % 6]
     if M.is_promotion(move):
         value += 9000 + PIECE_VALUE[M.promotion_piece(move)]
@@ -141,6 +140,20 @@ def _next_move(moves, ply, first, count, pieces, state, tt_move, killers,
     earlier sibling moves can update those tables. Only SEE is memoized.
     Cache entries follow their corresponding moves when slots are swapped.
     """
+    # V10.4: the TT move has absolute ordering priority. Find it before
+    # scoring any other move; only select it if present in the generated list.
+    # Keep the same swap as selection sort, including the SEE cache slot.
+    if use_killers and first == 0 and tt_move != 0:
+        for j in range(first, count):
+            if int(moves[ply, j]) == tt_move:
+                tmp = moves[ply, first]
+                moves[ply, first] = moves[ply, j]
+                moves[ply, j] = tmp
+                cached = see_cache[ply, first]
+                see_cache[ply, first] = see_cache[ply, j]
+                see_cache[ply, j] = cached
+                return moves[ply, first]
+
     best = first
     best_score = -999999
     for j in range(first, count):
