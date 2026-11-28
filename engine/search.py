@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 from time import perf_counter
 import numpy as np
-from numba import njit
+from numba import njit, types
 
 from .board import load_fen, START_FEN, SIDE, HALFMOVE, EN_PASSANT, CASTLING, get_piece_at
 from .constants import WHITE, BOTH
@@ -50,6 +50,33 @@ from .tt import (
     TT_UPPER,
     MATE_SCORE,
     MAX_PLY,
+)
+
+# Experimental explicit Numba signatures (V10 cache test).
+# All array types are C-contiguous, matching inspect_numba.py output.
+U64_1 = types.uint64[::1]
+U64_2 = types.uint64[:, ::1]
+U16_2 = types.uint16[:, ::1]
+U8_1 = types.uint8[::1]
+U8_2 = types.uint8[:, ::1]
+I32_1 = types.int32[::1]
+I32_2 = types.int32[:, ::1]
+I32_3 = types.int32[:, :, ::1]
+I16_1 = types.int16[::1]
+I16_2 = types.int16[:, ::1]
+I64_1 = types.int64[::1]
+I64 = types.int64
+
+TT_TYPE = types.Tuple((U64_2, I32_2, I16_2, U16_2, U8_2, U8_2, U8_1))
+QUIESCENCE_SIG = I64(
+    U64_1, U64_1, I32_1, I64, I64, I64, U16_2, I32_2,
+    U64_1, U64_1, U64_1, I32_3, I16_2, I16_1, I64,
+    I64_1, I32_1, U16_2, I32_3, I64, I64,
+)
+NEGAMAX_SIG = I64(
+    U64_1, U64_1, I32_1, I64, I64, I64, I64, U16_2, I32_2,
+    U64_1, U64_1, U64_1, I32_3, I16_2, I16_1, I64, TT_TYPE,
+    I64_1, I32_1, U16_2, I32_3, U16_2, I64, I64,
 )
 
 # -----------------------------------------------------------------------------
@@ -218,7 +245,7 @@ def _has_legal_move(pieces, occupancy, state, ply, moves, undo,
 # -----------------------------------------------------------------------------
 # Quiescence search: extend tactical positions past depth zero
 # -----------------------------------------------------------------------------
-@njit(nogil=True)
+@njit(QUIESCENCE_SIG, nogil=True, cache=True)
 def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                 undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, offset, checks):
     stats[QNODES] += 1
@@ -345,10 +372,10 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
 # -----------------------------------------------------------------------------
 # Main alpha-beta / negamax search
 # -----------------------------------------------------------------------------
-@njit(nogil=True)
+@njit(nogil=True, cache=True)
 def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
              moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
-             out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks, allow_null):
+             out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks):
     stats[NODES] += 1
     if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
@@ -397,7 +424,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
     # - Pawn-only/very sparse material is excluded for zugzwang safety.
     # - The pass is NOT a game move: no halfmove increment, no repetition
     #   claims in the synthetic subtree, and no NNUE feature updates.
-    if ((checks & CHECK_NMP) and allow_null and not check and not claimable
+    if ((checks & CHECK_NMP) and not check and not claimable
             and depth >= NMP_MIN_DEPTH and beta - alpha == 1
             and -MATE_SCORE + MAX_PLY < beta < MATE_SCORE - MAX_PLY):
         side = state[SIDE]
@@ -446,7 +473,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     ply + 1, -beta, -beta + 1,
                     moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
                     out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset,
-                    checks & ~CHECK_REPETITION, False,
+                    checks & ~(CHECK_REPETITION | CHECK_NMP),
                 )
                 # Restore even when stop was requested.
                 state[SIDE] = old_side
@@ -464,7 +491,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                             beta - 1, beta,
                             moves, undo, undo_hash, hash_key, hashes, acc, ft,
                             out, out_bias, tt, stats, stop_flag, killers,
-                            history, quiet_tried, offset, checks, False,
+                            history, quiet_tried, offset, checks & ~CHECK_NMP,
                         )
                         if stop_flag[0]:
                             return 0
@@ -499,7 +526,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks, True,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks,
                 )
             else:
                 # V8.1: optional dynamic LMR on late quiet moves in PVS.
@@ -559,7 +586,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                         depth - 1 - reduction, ply + 1,
                         -alpha - 1, -alpha, moves, undo, undo_hash,
                         hash_key, hashes, acc, ft, out, out_bias, tt,
-                        stats, stop_flag, killers, history, quiet_tried, offset, checks, True,
+                        stats, stop_flag, killers, history, quiet_tried, offset, checks,
                     )
                     if not stop_flag[0]:
                         if score <= alpha:
@@ -572,7 +599,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                                 pieces, occupancy, state, depth - 1, ply + 1,
                                 -alpha - 1, -alpha, moves, undo, undo_hash,
                                 hash_key, hashes, acc, ft, out, out_bias, tt,
-                                stats, stop_flag, killers, history, quiet_tried, offset, checks, True,
+                                stats, stop_flag, killers, history, quiet_tried, offset, checks,
                             )
                             if not stop_flag[0]:
                                 if score >= beta:
@@ -584,7 +611,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -alpha - 1, -alpha, moves, undo, undo_hash,
                         hash_key, hashes, acc, ft, out, out_bias, tt,
-                        stats, stop_flag, killers, history, quiet_tried, offset, checks, True,
+                        stats, stop_flag, killers, history, quiet_tried, offset, checks,
                     )
                 # PVS full-window re-search only after a full-depth null window.
                 if not stop_flag[0] and alpha < score < beta:
@@ -592,7 +619,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     score = -_negamax(
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -beta, -alpha, moves, undo, undo_hash,
-                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks, True,
+                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks,
                     )
             if score > best:
                 best, best_move = score, int(move)
@@ -657,6 +684,12 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
     return best
 
 
+# Compile the explicit signature AFTER _negamax is bound to its global name.
+# An eager @njit(NEGAMAX_SIG, ...) decorator can fail on recursive functions
+# because its own dispatcher has not yet been assigned to _negamax.
+_negamax.compile(NEGAMAX_SIG)
+
+
 # -----------------------------------------------------------------------------
 # Root search: returns both best move and evaluation
 # -----------------------------------------------------------------------------
@@ -686,17 +719,17 @@ def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
             if legal_count == 1:
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -beta, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks, True)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks)
             else:
                 stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -alpha - 1, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks, True)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks)
                 if not stop_flag[0] and alpha < score < beta:
                     stats[PVS_RESEARCHES] += 1
                     score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                       -beta, -alpha, moves, undo, undo_hash,
-                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks, True)
+                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks)
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
