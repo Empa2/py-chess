@@ -63,12 +63,16 @@ CHECK_REPETITION = 2
 CHECK_STALEMATE = 4
 CHECK_DELTA = 8
 CHECK_NMP = 16
+CHECK_LMR = 32
+LMR_MIN_DEPTH = 3
+LMR_MIN_MOVES = 4  # Reduce starting with the fourth legal move.
+LMR_REDUCTION = 1
 NMP_REDUCTION = 2
 NMP_MIN_DEPTH = 3
 NMP_VERIFY_DEPTH = 6
 NMP_ENDGAME_GUARD = True  # Skip NMP if either side has at most 1 rook + 1 minor and no queen.
 DELTA_MARGIN = 200  # Centipawns. Experimental; adjust only after benchmarking.
-ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE | CHECK_DELTA | CHECK_NMP
+ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE | CHECK_DELTA | CHECK_NMP | CHECK_LMR
 
 
 
@@ -476,14 +480,50 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks, True,
                 )
             else:
-                # PVS: test later moves with a null window first.
-                stats[PVS_NULL_WINDOW_SEARCHES] += 1
-                score = -_negamax(
-                    pieces, occupancy, state, depth - 1, ply + 1,
-                    -alpha - 1, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks, True,
+                # V8: conservative LMR on late quiet moves in PVS.
+                # A reduced search is *only* accepted if it fails low.
+                # If it improves alpha, repeat at full depth with the same
+                # null window before deciding whether PVS needs a wide search.
+                # Do not reduce checks, checking moves, promotions, captures,
+                # TT moves, or killer moves. At depth 3 the child goes 2 -> 1.
+                late_quiet = (
+                    (checks & CHECK_LMR) != 0
+                    and depth >= LMR_MIN_DEPTH
+                    and legal_count >= LMR_MIN_MOVES
+                    and not check
+                    and not M.is_capture(move)
+                    and not M.is_promotion(move)
+                    and int(move) != tt_move
+                    and int(move) != int(killers[ply, 0])
+                    and int(move) != int(killers[ply, 1])
+                    and not in_check(state[SIDE], pieces, occupancy[BOTH])
                 )
-                # A move improving alpha but not failing high needs an exact re-search.
+                stats[PVS_NULL_WINDOW_SEARCHES] += 1
+                if late_quiet:
+                    score = -_negamax(
+                        pieces, occupancy, state,
+                        depth - 1 - LMR_REDUCTION, ply + 1,
+                        -alpha - 1, -alpha, moves, undo, undo_hash,
+                        hash_key, hashes, acc, ft, out, out_bias, tt,
+                        stats, stop_flag, killers, history, offset, checks, True,
+                    )
+                    if not stop_flag[0] and score > alpha:
+                        # A reduced fail-high must never be trusted alone.
+                        stats[PVS_NULL_WINDOW_SEARCHES] += 1
+                        score = -_negamax(
+                            pieces, occupancy, state, depth - 1, ply + 1,
+                            -alpha - 1, -alpha, moves, undo, undo_hash,
+                            hash_key, hashes, acc, ft, out, out_bias, tt,
+                            stats, stop_flag, killers, history, offset, checks, True,
+                        )
+                else:
+                    score = -_negamax(
+                        pieces, occupancy, state, depth - 1, ply + 1,
+                        -alpha - 1, -alpha, moves, undo, undo_hash,
+                        hash_key, hashes, acc, ft, out, out_bias, tt,
+                        stats, stop_flag, killers, history, offset, checks, True,
+                    )
+                # PVS full-window re-search only after a full-depth null window.
                 if not stop_flag[0] and alpha < score < beta:
                     stats[PVS_RESEARCHES] += 1
                     score = -_negamax(
@@ -618,13 +658,14 @@ def move_to_uci(move):
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            stop_flag=None, on_depth=None, position_history=None,
            check_material=True, check_repetition=True, check_stalemate=True,
-           use_delta=True, use_nmp=True):
+           use_delta=True, use_nmp=True, use_lmr=True):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
     checks = ((CHECK_MATERIAL if check_material else 0)
               | (CHECK_REPETITION if check_repetition else 0)
               | (CHECK_STALEMATE if check_stalemate else 0)
               | (CHECK_DELTA if use_delta else 0)
-              | (CHECK_NMP if use_nmp else 0))
+              | (CHECK_NMP if use_nmp else 0)
+              | (CHECK_LMR if use_lmr else 0))
     # UCI passes a shared int32[1] stop flag; default is never stopped.
     if stop_flag is None:
         stop_flag = np.zeros(1, dtype=np.int32)
@@ -755,9 +796,11 @@ if __name__ == "__main__":
     parser.add_argument("--no-stalemate", action="store_true", help="PROFILE ONLY: skip quiescence stand-pat stalemate guard")
     parser.add_argument("--no-delta", action="store_true", help="Disable experimental quiescence delta pruning")
     parser.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
+    parser.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
     args = parser.parse_args()
     print(search(args.fen, args.net, args.depth, args.tt_mb,
                  check_material=not args.no_material,
                  check_repetition=not args.no_repetition,
                  check_stalemate=not args.no_stalemate,
-                 use_delta=not args.no_delta, use_nmp=not args.no_nmp))
+                 use_delta=not args.no_delta, use_nmp=not args.no_nmp,
+                 use_lmr=not args.no_lmr))
