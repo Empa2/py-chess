@@ -18,6 +18,9 @@ from .movegen import generate_moves, in_check
 from .zobrist import compute_hash, make_move_hashed, unmake_move_hashed
 from .nnue import HIDDEN, load_nnue, refresh_accumulators, evaluate_accumulators
 from .nnue_accumulator import update_accumulator_stack
+from .rules import (is_basic_dead_position, repetition_count,
+                    FIFTY_MOVE_CLAIM, SEVENTY_FIVE_MOVE_AUTO,
+                    THREEFOLD_CLAIM, FIVEFOLD_AUTO)
 from .search_stats import (
     NODES, QNODES, EVAL_CALLS, TT_PROBES, TT_HITS, TT_CUTOFFS,
     BETA_CUTOFFS, FIRST_MOVE_CUTOFFS, LEGAL_MOVES_SEARCHED,
@@ -48,7 +51,7 @@ STOP_CHECK_MASK = 1023  # Poll the shared stop flag every 1024 nodes
 MAX_MOVES = 256
 PIECE_VALUE = np.array([100, 320, 330, 500, 900, 0], dtype=np.int32)
 HISTORY_MAX = 4096  # Prevent unbounded growth; history scores remain below killers.
-ASPIRATION_DELTA = 35  # Initial root window in centipawns (depth >= 2).
+ASPIRATION_DELTA = 75  # Initial root window in centipawns (depth >= 2). testa 35, 50 och 75
 
 
 # -----------------------------------------------------------------------------
@@ -138,14 +141,31 @@ def _advance_nnue(stack, ply, ft, pieces, state, move, undo):
 
 
 # -----------------------------------------------------------------------------
-# Repetition along the current search path
+# Draw classification. Hashes are consecutive positions ending at offset+ply.
+# Flags are checked before TT because repetition and clocks are path-dependent.
 # -----------------------------------------------------------------------------
 @njit(inline="always")
-def _repeated(hashes, ply, halfmove):
-    """Path repetition (root forward). Past-game history not included."""
-    earliest = max(0, ply - halfmove)
-    for i in range(ply - 2, earliest - 1, -2):
-        if hashes[i] == hashes[ply]:
+def _draw_info(pieces, state, hashes, offset, ply):
+    if is_basic_dead_position(pieces):
+        return 1, 0  # automatic, not claimable
+    half = state[HALFMOVE]
+    repetitions = repetition_count(hashes, offset + ply + 1, half)
+    automatic = half >= 150 or repetitions >= 5
+    claimable = half >= 100 or repetitions >= 3
+    return automatic, claimable
+
+
+@njit(inline="always")
+def _has_legal_move(pieces, occupancy, state, ply, moves, undo,
+                    undo_hash, hash_key):
+    count = generate_moves(pieces, occupancy, state, moves[ply])
+    for i in range(count):
+        move = moves[ply, i]
+        legal = make_move_hashed(pieces, occupancy, state, move,
+                                 undo, undo_hash, hash_key, ply)
+        unmake_move_hashed(pieces, occupancy, state, move,
+                           undo, undo_hash, hash_key, ply)
+        if legal:
             return True
     return False
 
@@ -155,7 +175,7 @@ def _repeated(hashes, ply, halfmove):
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
-                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history):
+                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, offset):
     stats[QNODES] += 1
     if (stats[QNODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
@@ -164,16 +184,37 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
     if ply >= MAX_PLY - 1:
         stats[EVAL_CALLS] += 1
         return evaluate_accumulators(acc[ply], side, out, out_bias)
-    if state[HALFMOVE] >= 100 or _repeated(hashes, ply, state[HALFMOVE]):
+    automatic, claimable = _draw_info(pieces, state, hashes, offset, ply)
+    if automatic:
+        if check and not _has_legal_move(pieces, occupancy, state, ply,
+                                         moves, undo, undo_hash, hash_key):
+            return -MATE_SCORE + ply
         return 0
+    if claimable:
+        # Claim is an optional action, except in an actual checkmate.
+        if check and not _has_legal_move(pieces, occupancy, state, ply,
+                                         moves, undo, undo_hash, hash_key):
+            return -MATE_SCORE + ply
+        if alpha < 0:
+            alpha = 0
+        if alpha >= beta:
+            if not check and not _has_legal_move(pieces, occupancy, state, ply,
+                                                 moves, undo, undo_hash, hash_key):
+                return 0
+            return 0
 
     # Stand-pat evaluation is only allowed when the king is not in check.
     if not check:
         stand = evaluate_accumulators(acc[ply], side, out, out_bias)
         stats[EVAL_CALLS] += 1
         if stand >= beta:
-            stats[Q_STAND_PAT_CUTOFFS] += 1
-            return stand
+            # A stand-pat cutoff is invalid in stalemate. Verify that at
+            # least one fully legal move exists before accepting the cutoff.
+            if _has_legal_move(pieces, occupancy, state, ply,
+                               moves, undo, undo_hash, hash_key):
+                stats[Q_STAND_PAT_CUTOFFS] += 1
+                return stand
+            return 0
         if stand > alpha:
             alpha = stand
 
@@ -194,11 +235,11 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
             legal_any = True
             if check or tactical:
                 _advance_nnue(acc, ply, ft, pieces, state, move, undo)
-                hashes[ply + 1] = hash_key[0]
+                hashes[offset + ply + 1] = hash_key[0]
                 score = -_quiescence(
                     pieces, occupancy, state, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history,
+                    hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, offset,
                 )
                 unmake_move_hashed(
                     pieces, occupancy, state, move,
@@ -229,37 +270,54 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
 @njit(nogil=True)
 def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
              moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
-             out_bias, tt, stats, stop_flag, killers, history):
+             out_bias, tt, stats, stop_flag, killers, history, offset):
     stats[NODES] += 1
     if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
     if ply >= MAX_PLY - 1:
         stats[EVAL_CALLS] += 1
         return evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
-    if state[HALFMOVE] >= 100 or _repeated(hashes, ply, state[HALFMOVE]):
+    check = in_check(state[SIDE], pieces, occupancy[BOTH])
+    automatic, claimable = _draw_info(pieces, state, hashes, offset, ply)
+    if automatic:
+        if check and not _has_legal_move(pieces, occupancy, state, ply,
+                                         moves, undo, undo_hash, hash_key):
+            return -MATE_SCORE + ply
         return 0
+    if claimable and check and not _has_legal_move(
+            pieces, occupancy, state, ply, moves, undo, undo_hash, hash_key):
+        return -MATE_SCORE + ply
     if depth <= 0:
         return _quiescence(
             pieces, occupancy, state, ply, alpha, beta,
             moves, undo, undo_hash, hash_key, hashes,
-            acc, ft, out, out_bias, stats, stop_flag, killers, history,
+            acc, ft, out, out_bias, stats, stop_flag, killers, history, offset,
         )
 
-    # TT can provide both a cutoff and a move to search first.
+    # Optional draw claim is a floor at 0, not a forced terminal result.
     alpha_orig = alpha
+    if claimable:
+        if alpha < 0:
+            alpha = 0
+        if alpha >= beta:
+            return 0
+
+    # TT cutoffs are unsafe for history-dependent claim positions.
+    # Allow TT move ordering, but do not use the TT score as a cutoff.
+    # TT can provide both a cutoff and a move to search first.
     stats[TT_PROBES] += 1
     found, cutoff, tt_score, tt_move, stored_depth, flag = probe_tt(
         tt, hash_key[0], depth, alpha, beta, ply)
     if found:
         stats[TT_HITS] += 1
-    if cutoff:
+    if cutoff and not claimable:
         stats[TT_CUTOFFS] += 1
         return tt_score
 
     # Explore pseudolegal moves, undoing even moves found illegal.
     count = generate_moves(pieces, occupancy, state, moves[ply])
     legal_count = 0
-    best = -INF
+    best = 0 if claimable else -INF
     best_move = 0
     for i in range(count):
         move = _next_move(moves, ply, i, count, pieces, state, tt_move, killers, True, history)
@@ -271,13 +329,13 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
             legal_count += 1
             stats[LEGAL_MOVES_SEARCHED] += 1
             _advance_nnue(acc, ply, ft, pieces, state, move, undo)
-            hashes[ply + 1] = hash_key[0]
+            hashes[offset + ply + 1] = hash_key[0]
             if legal_count == 1:
                 # First legal move: full alpha-beta window.
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset,
                 )
             else:
                 # PVS: test later moves with a null window first.
@@ -285,7 +343,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -alpha - 1, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset,
                 )
                 # A move improving alpha but not failing high needs an exact re-search.
                 if not stop_flag[0] and alpha < score < beta:
@@ -293,7 +351,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     score = -_negamax(
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -beta, -alpha, moves, undo, undo_hash,
-                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
+                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset,
                     )
             if score > best:
                 best, best_move = score, int(move)
@@ -337,7 +395,8 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         else TT_LOWER if best >= beta
         else TT_EXACT
     )
-    store_tt(tt, hash_key[0], depth, best, bound, best_move, ply)
+    if not claimable:
+        store_tt(tt, hash_key[0], depth, best, bound, best_move, ply)
     return best
 
 
@@ -346,7 +405,13 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
-          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history):
+          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset):
+    automatic, claimable = _draw_info(pieces, state, hashes, offset, 0)
+    if automatic:
+        if in_check(state[SIDE], pieces, occupancy[BOTH]) and not _has_legal_move(
+                pieces, occupancy, state, 0, moves, undo, undo_hash, hash_key):
+            return 0, -MATE_SCORE
+        return 0, 0
     count = generate_moves(pieces, occupancy, state, moves[0])
     _, _, _, tt_move, _, _ = probe_tt(tt, hash_key[0], depth, alpha, beta, 0)
     alpha_orig = alpha
@@ -360,21 +425,21 @@ def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
         if legal:
             legal_count += 1
             _advance_nnue(acc, 0, ft, pieces, state, move, undo)
-            hashes[1] = hash_key[0]
+            hashes[offset + 1] = hash_key[0]
             if legal_count == 1:
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -beta, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset)
             else:
                 stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -alpha - 1, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset)
                 if not stop_flag[0] and alpha < score < beta:
                     stats[PVS_RESEARCHES] += 1
                     score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                       -beta, -alpha, moves, undo, undo_hash,
-                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
+                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset)
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
@@ -394,7 +459,8 @@ def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
         else TT_LOWER if best >= beta
         else TT_EXACT
     )
-    store_tt(tt, hash_key[0], depth, best, bound, best_move, 0)
+    if not claimable:
+        store_tt(tt, hash_key[0], depth, best, bound, best_move, 0)
     return best_move, best
 
 
@@ -412,7 +478,7 @@ def move_to_uci(move):
 # Public interface: iterative deepening and reporting
 # -----------------------------------------------------------------------------
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
-           stop_flag=None, on_depth=None):
+           stop_flag=None, on_depth=None, position_history=None):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
     # UCI passes a shared int32[1] stop flag; default is never stopped.
     if stop_flag is None:
@@ -434,8 +500,20 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         [compute_hash(pieces, state[0], state[1], state[2])],
         dtype=np.uint64,
     )
-    hashes = np.zeros(MAX_PLY + 1, dtype=np.uint64)
-    hashes[0] = key[0]
+    # position_history: consecutive earlier position keys, optionally ending
+    # in the current root key. Supplying only an arbitrary FEN cannot recover
+    # prior-game repetitions.
+    if position_history is None:
+        prior = np.empty(0, dtype=np.uint64)
+    else:
+        prior = np.asarray(position_history, dtype=np.uint64).reshape(-1)
+        if len(prior) and prior[-1] == key[0]:
+            prior = prior[:-1]
+        prior = prior[-int(state[HALFMOVE]):] if state[HALFMOVE] else prior[:0]
+    offset = len(prior)
+    hashes = np.zeros(offset + MAX_PLY + 1, dtype=np.uint64)
+    hashes[:offset] = prior
+    hashes[offset] = key[0]
     acc = np.empty((MAX_PLY + 1, 2, HIDDEN), dtype=np.int32)
     refresh_accumulators(pieces, ft, bias, acc[0])
 
@@ -477,7 +555,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             mv, score = _root(
                 pieces, occupancy, state, depth, alpha, beta, moves, undo,
                 undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
-                stop_flag, killers, history,
+                stop_flag, killers, history, offset,
             )
             if stop_flag[0]:
                 break
