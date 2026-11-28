@@ -66,6 +66,7 @@ CHECK_NMP = 16
 NMP_REDUCTION = 2
 NMP_MIN_DEPTH = 3
 NMP_VERIFY_DEPTH = 6
+NMP_ENDGAME_GUARD = True  # Skip NMP if either side has at most 1 rook + 1 minor and no queen.
 DELTA_MARGIN = 200  # Centipawns. Experimental; adjust only after benchmarking.
 ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE | CHECK_DELTA | CHECK_NMP
 
@@ -380,7 +381,21 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         # conservative. K+P or K+R+P endings may contain zugzwang.
         nonpawn = pop_count(pieces[own + 1] | pieces[own + 2] |
                             pieces[own + 3] | pieces[own + 4])
-        if nonpawn < 2:
+        # Conservative zugzwang guard (V7.2): if EITHER side has no
+        # queen and at most one rook and one minor piece, skip NMP.
+        # This catches zugzwang.005 (K+R+N+pawns on each side), but is
+        # only a heuristic -- it cannot guarantee identical search results.
+        sparse_endgame = False
+        if NMP_ENDGAME_GUARD:
+            for color in range(2):
+                base = 6 * color
+                queens = pop_count(pieces[base + 4])
+                rooks = pop_count(pieces[base + 3])
+                minors = pop_count(pieces[base + 1] | pieces[base + 2])
+                if queens == 0 and rooks <= 1 and minors <= 1:
+                    sparse_endgame = True
+                    break
+        if nonpawn < 2 or sparse_endgame:
             stats[NMP_SKIPPED_MATERIAL] += 1
         else:
             stats[NMP_ATTEMPTS] += 1
