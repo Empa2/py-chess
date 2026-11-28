@@ -43,5 +43,7 @@ test_suite/results/match/*
 !test_suite/results/compare/history.csv
 !test_suite/results/match/history.csv
 
+# Numba cache
+*.nbc
+*.nbi
 
-tuning/data/
