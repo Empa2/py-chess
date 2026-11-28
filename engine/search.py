@@ -36,6 +36,7 @@ from .search_stats import (
     LMR_ELIGIBLE, LMR_REDUCTIONS, LMR_FAIL_LOW, LMR_RESEARCHES,
     LMR_RESEARCH_FAIL_HIGH, LMR_RESEARCH_REJECTS, LMR_SKIPPED_CHECK,
     LMR_SKIPPED_TACTICAL, LMR_SKIPPED_PRIORITY,
+    LMR_REDUCTION_1, LMR_REDUCTION_2,
     create_stats, get_stats,
 )
 from .tt import (
@@ -67,9 +68,13 @@ CHECK_STALEMATE = 4
 CHECK_DELTA = 8
 CHECK_NMP = 16
 CHECK_LMR = 32
+CHECK_LMR_DYNAMIC = 64  # Internal switch; no effect unless CHECK_LMR is enabled.
 LMR_MIN_DEPTH = 3
 LMR_MIN_MOVES = 4  # Reduce starting with the fourth legal move.
-LMR_REDUCTION = 1
+LMR_REDUCTION = 1  # Static V8 baseline.
+LMR_DEEP_DEPTH = 6
+LMR_DEEP_MOVES = 8
+LMR_DEEPER_LATE_MOVES = 12  # At depth 5, reduce 2 plies only from move 12.
 NMP_REDUCTION = 2
 NMP_MIN_DEPTH = 3
 NMP_VERIFY_DEPTH = 6
@@ -483,12 +488,13 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks, True,
                 )
             else:
-                # V8: conservative LMR on late quiet moves in PVS.
+                # V8.1: optional dynamic LMR on late quiet moves in PVS.
                 # A reduced search is *only* accepted if it fails low.
                 # If it improves alpha, repeat at full depth with the same
                 # null window before deciding whether PVS needs a wide search.
                 # Do not reduce checks, checking moves, promotions, captures,
-                # TT moves, or killer moves. At depth 3 the child goes 2 -> 1.
+                # TT moves, or killer moves. A reduced fail-low is accepted.
+                # Dynamic mode uses 1 ply normally; 2 only at deeper/later nodes.
                 late_quiet = (
                     (checks & CHECK_LMR) != 0
                     and depth >= LMR_MIN_DEPTH
@@ -519,10 +525,24 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                             stats[LMR_SKIPPED_CHECK] += 1
                 stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 if late_quiet:
+                    # Keep depth 3-4 identical to conservative V8.
+                    # Two-ply reduction only where search depth and move
+                    # ordering give more confidence that a move is unpromising.
+                    reduction = LMR_REDUCTION
+                    if (checks & CHECK_LMR_DYNAMIC) != 0:
+                        if ((depth >= LMR_DEEP_DEPTH and legal_count >= LMR_DEEP_MOVES)
+                                or (depth >= 5 and legal_count >= LMR_DEEPER_LATE_MOVES)):
+                            reduction = 2
+                    # Leave at least one ply for the reduced child search.
+                    reduction = min(reduction, depth - 2)
                     stats[LMR_REDUCTIONS] += 1
+                    if reduction == 1:
+                        stats[LMR_REDUCTION_1] += 1
+                    else:
+                        stats[LMR_REDUCTION_2] += 1
                     score = -_negamax(
                         pieces, occupancy, state,
-                        depth - 1 - LMR_REDUCTION, ply + 1,
+                        depth - 1 - reduction, ply + 1,
                         -alpha - 1, -alpha, moves, undo, undo_hash,
                         hash_key, hashes, acc, ft, out, out_bias, tt,
                         stats, stop_flag, killers, history, offset, checks, True,
@@ -687,14 +707,15 @@ def move_to_uci(move):
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            stop_flag=None, on_depth=None, position_history=None,
            check_material=True, check_repetition=True, check_stalemate=True,
-           use_delta=True, use_nmp=True, use_lmr=True):
+           use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=True):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
     checks = ((CHECK_MATERIAL if check_material else 0)
               | (CHECK_REPETITION if check_repetition else 0)
               | (CHECK_STALEMATE if check_stalemate else 0)
               | (CHECK_DELTA if use_delta else 0)
               | (CHECK_NMP if use_nmp else 0)
-              | (CHECK_LMR if use_lmr else 0))
+              | (CHECK_LMR if use_lmr else 0)
+              | (CHECK_LMR_DYNAMIC if use_lmr and dynamic_lmr else 0))
     # UCI passes a shared int32[1] stop flag; default is never stopped.
     if stop_flag is None:
         stop_flag = np.zeros(1, dtype=np.int32)
@@ -826,10 +847,11 @@ if __name__ == "__main__":
     parser.add_argument("--no-delta", action="store_true", help="Disable experimental quiescence delta pruning")
     parser.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     parser.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
+    parser.add_argument("--static-lmr", action="store_true", help="Use original V8 fixed 1-ply LMR")
     args = parser.parse_args()
     print(search(args.fen, args.net, args.depth, args.tt_mb,
                  check_material=not args.no_material,
                  check_repetition=not args.no_repetition,
                  check_stalemate=not args.no_stalemate,
                  use_delta=not args.no_delta, use_nmp=not args.no_nmp,
-                 use_lmr=not args.no_lmr))
+                 use_lmr=not args.no_lmr, dynamic_lmr=not args.static_lmr))

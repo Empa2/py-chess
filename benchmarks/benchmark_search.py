@@ -160,6 +160,7 @@ def run_benchmark(
     use_delta: bool = True,
     use_nmp: bool = True,
     use_lmr: bool = True,
+    dynamic_lmr: bool = True,
 ) -> list[dict]:
 
     net_path = str(net) if net is not None else None
@@ -178,6 +179,7 @@ def run_benchmark(
         use_delta=use_delta,
         use_nmp=use_nmp,
         use_lmr=use_lmr,
+        dynamic_lmr=dynamic_lmr,
     )
 
     rows = []
@@ -196,6 +198,7 @@ def run_benchmark(
                 use_delta=use_delta,
                 use_nmp=use_nmp,
                 use_lmr=use_lmr,
+                dynamic_lmr=dynamic_lmr,
             )
 
             row = make_row(name, run_number, result)
@@ -280,6 +283,8 @@ def print_summary(rows):
         "lmr_skipped_check",
         "lmr_skipped_tactical",
         "lmr_skipped_priority",
+        "lmr_reduction_1",
+        "lmr_reduction_2",
     ]
 
     totals = {key: 0 for key in counters}
@@ -389,6 +394,8 @@ def print_summary(rows):
         ("lmr_skipped_check", "Skipped (check)"),
         ("lmr_skipped_tactical", "Skipped (tactical)"),
         ("lmr_skipped_priority", "Skipped (TT/killer)"),
+        ("lmr_reduction_1", "1-ply reductions"),
+        ("lmr_reduction_2", "2-ply reductions"),
     ]:
         print(f"{label:<26}{totals[key]:,}")
     reductions = totals["lmr_reductions"]
@@ -414,6 +421,7 @@ def main():
     ap.add_argument("--no-delta", action="store_true", help="Disable delta pruning")
     ap.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     ap.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
+    ap.add_argument("--static-lmr", action="store_true", help="Original V8 fixed 1-ply LMR baseline")
 
     ap.add_argument(
         "--csv",
@@ -443,6 +451,7 @@ def main():
         use_delta=not args.no_delta,
         use_nmp=not args.no_nmp,
         use_lmr=not args.no_lmr,
+        dynamic_lmr=not args.static_lmr,
     )
 
     args.csv.parent.mkdir(

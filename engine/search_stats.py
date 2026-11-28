@@ -46,7 +46,9 @@ LMR_RESEARCH_REJECTS = 36
 LMR_SKIPPED_CHECK = 37
 LMR_SKIPPED_TACTICAL = 38
 LMR_SKIPPED_PRIORITY = 39
-STATS_COUNT = 40
+LMR_REDUCTION_1 = 40
+LMR_REDUCTION_2 = 41
+STATS_COUNT = 42
 
 
 @dataclass
@@ -92,6 +94,8 @@ class SearchStats:
     lmr_skipped_check: int = 0
     lmr_skipped_tactical: int = 0
     lmr_skipped_priority: int = 0
+    lmr_reduction_1: int = 0
+    lmr_reduction_2: int = 0
     depth: int = 0
     elapsed: float = 0.0
     nps: int = 0
@@ -177,6 +181,8 @@ def get_stats(raw, depth=0, elapsed=0.0):
         lmr_skipped_check=int(raw[LMR_SKIPPED_CHECK]),
         lmr_skipped_tactical=int(raw[LMR_SKIPPED_TACTICAL]),
         lmr_skipped_priority=int(raw[LMR_SKIPPED_PRIORITY]),
+        lmr_reduction_1=int(raw[LMR_REDUCTION_1]),
+        lmr_reduction_2=int(raw[LMR_REDUCTION_2]),
         depth=int(depth),
         elapsed=elapsed,
         nps=int((int(raw[NODES]) + int(raw[QNODES])) / elapsed) if elapsed > 0 else 0,
