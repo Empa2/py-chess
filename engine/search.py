@@ -29,6 +29,7 @@ from .search_stats import (
     ASPIRATION_RESEARCHES, ASPIRATION_ROOT_SEARCHES,
     Q_STAND_PAT_CUTOFFS, Q_BETA_CUTOFFS,
     QUIET_BETA_CUTOFFS, KILLER_BETA_CUTOFFS, HISTORY_BETA_CUTOFFS,
+    Q_DELTA_ELIGIBLE, Q_DELTA_MARGIN_FAIL, Q_DELTA_CHECK_EXEMPT, Q_DELTA_PRUNED,
     create_stats, get_stats,
 )
 from .tt import (
@@ -57,7 +58,9 @@ ASPIRATION_DELTA = 75  # Initial root window in centipawns (depth >= 2). testa 3
 CHECK_MATERIAL = 1
 CHECK_REPETITION = 2
 CHECK_STALEMATE = 4
-ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE
+CHECK_DELTA = 8
+DELTA_MARGIN = 200  # Centipawns. Experimental; adjust only after benchmarking.
+ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE | CHECK_DELTA
 
 
 
@@ -235,6 +238,18 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
         # When not checked, search captures/promotions only. For correct
         # stalemate detection, test quiet moves for legality if needed.
         tactical = M.is_capture(move) or M.is_promotion(move)
+        # Capture value must be recorded before make_move removes the victim.
+        # En passant captures a pawn off the target square.
+        delta_eligible = (not check and (checks & CHECK_DELTA) != 0
+                          and M.is_capture(move) and not M.is_promotion(move))
+        victim_value = 0
+        if delta_eligible:
+            if M.move_flag(move) == M.EN_PASSANT:
+                victim_value = PIECE_VALUE[0]
+            else:
+                victim = get_piece_at(pieces, M.move_target(move))
+                if victim >= 0:
+                    victim_value = PIECE_VALUE[victim % 6]
         # Captures and promotions have strictly positive ordering scores,
         # while quiet moves score zero in quiescence (use_killers=False).
         # Therefore, once we reach a quiet move, all tactical moves have
@@ -248,6 +263,21 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
         )
         if legal:
             legal_any = True
+            if delta_eligible:
+                stats[Q_DELTA_ELIGIBLE] += 1
+                # Only prune a legal non-promotion capture in a node that is
+                # not in check. Preserve all checks: checking captures are
+                # searched even when the optimistic material bound fails.
+                if stand + victim_value + DELTA_MARGIN < alpha:
+                    stats[Q_DELTA_MARGIN_FAIL] += 1
+                    if not in_check(state[SIDE], pieces, occupancy[BOTH]):
+                        stats[Q_DELTA_PRUNED] += 1
+                        unmake_move_hashed(pieces, occupancy, state, move,
+                                           undo, undo_hash, hash_key, ply)
+                        if stop_flag[0]:
+                            return 0
+                        continue
+                    stats[Q_DELTA_CHECK_EXEMPT] += 1
             if check or tactical:
                 _advance_nnue(acc, ply, ft, pieces, state, move, undo)
                 hashes[offset + ply + 1] = hash_key[0]
@@ -494,11 +524,13 @@ def move_to_uci(move):
 # -----------------------------------------------------------------------------
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            stop_flag=None, on_depth=None, position_history=None,
-           check_material=True, check_repetition=True, check_stalemate=True):
+           check_material=True, check_repetition=True, check_stalemate=True,
+           use_delta=True):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
     checks = ((CHECK_MATERIAL if check_material else 0)
               | (CHECK_REPETITION if check_repetition else 0)
-              | (CHECK_STALEMATE if check_stalemate else 0))
+              | (CHECK_STALEMATE if check_stalemate else 0)
+              | (CHECK_DELTA if use_delta else 0))
     # UCI passes a shared int32[1] stop flag; default is never stopped.
     if stop_flag is None:
         stop_flag = np.zeros(1, dtype=np.int32)
@@ -627,8 +659,10 @@ if __name__ == "__main__":
     parser.add_argument("--no-material", action="store_true", help="PROFILE ONLY: skip dead-position detection")
     parser.add_argument("--no-repetition", action="store_true", help="PROFILE ONLY: skip repetition detection")
     parser.add_argument("--no-stalemate", action="store_true", help="PROFILE ONLY: skip quiescence stand-pat stalemate guard")
+    parser.add_argument("--no-delta", action="store_true", help="Disable experimental quiescence delta pruning")
     args = parser.parse_args()
     print(search(args.fen, args.net, args.depth, args.tt_mb,
                  check_material=not args.no_material,
                  check_repetition=not args.no_repetition,
-                 check_stalemate=not args.no_stalemate))
+                 check_stalemate=not args.no_stalemate,
+                 use_delta=not args.no_delta))

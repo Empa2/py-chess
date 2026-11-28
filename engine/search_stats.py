@@ -26,7 +26,11 @@ Q_BETA_CUTOFFS = 16
 QUIET_BETA_CUTOFFS = 17
 KILLER_BETA_CUTOFFS = 18
 HISTORY_BETA_CUTOFFS = 19
-STATS_COUNT = 20
+Q_DELTA_ELIGIBLE = 20
+Q_DELTA_MARGIN_FAIL = 21
+Q_DELTA_CHECK_EXEMPT = 22
+Q_DELTA_PRUNED = 23
+STATS_COUNT = 24
 
 
 @dataclass
@@ -52,6 +56,10 @@ class SearchStats:
     quiet_beta_cutoffs: int = 0
     killer_beta_cutoffs: int = 0
     history_beta_cutoffs: int = 0
+    q_delta_eligible: int = 0
+    q_delta_margin_fail: int = 0
+    q_delta_check_exempt: int = 0
+    q_delta_pruned: int = 0
     depth: int = 0
     elapsed: float = 0.0
     nps: int = 0
@@ -109,6 +117,10 @@ def get_stats(raw, depth=0, elapsed=0.0):
         quiet_beta_cutoffs=int(raw[QUIET_BETA_CUTOFFS]),
         killer_beta_cutoffs=int(raw[KILLER_BETA_CUTOFFS]),
         history_beta_cutoffs=int(raw[HISTORY_BETA_CUTOFFS]),
+        q_delta_eligible=int(raw[Q_DELTA_ELIGIBLE]),
+        q_delta_margin_fail=int(raw[Q_DELTA_MARGIN_FAIL]),
+        q_delta_check_exempt=int(raw[Q_DELTA_CHECK_EXEMPT]),
+        q_delta_pruned=int(raw[Q_DELTA_PRUNED]),
         depth=int(depth),
         elapsed=elapsed,
         nps=int((int(raw[NODES]) + int(raw[QNODES])) / elapsed) if elapsed > 0 else 0,

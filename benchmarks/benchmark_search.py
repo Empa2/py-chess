@@ -1,113 +1,411 @@
+
 """Reproducible fixed-depth benchmark for engine.search.search.
 
 Run from project root:
     py -m benchmarks.benchmark_search --depth 7 --repeats 3
-    py -m benchmarks.benchmark_search --positions benchmarks/positions.epd --depth 7
+    py -m benchmarks.benchmark_search \
+        --positions tests/data/search/positions.epd --depth 7
 
-EPD: first four fields are interpreted as position; FEN: six fields.
-No search algorithm is modified. A fresh TT is created by each search() call.
+A fresh TT is created by each search() call.
+All SearchStats dataclass counters are exported automatically.
 """
+
 from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from pathlib import Path
 from statistics import median
 import sys
 
 from engine.board import START_FEN, load_fen
 from engine.search import search
+from engine.search_stats import SearchStats
+
 
 ROOT = Path(__file__).resolve().parents[1]
-COLUMNS = [
-    "position", "run", "depth", "bestmove", "score_cp", "nodes", "qnodes",
-    "total_nodes", "elapsed_s", "nps", "eval_calls", "tt_probes", "tt_hits",
-    "tt_cutoffs", "beta_cutoffs", "first_move_cutoffs", "legal_moves_searched",
+
+BASE_COLUMNS = [
+    "position",
+    "run",
+    "depth",
+    "bestmove",
+    "score_cp",
+    "nodes",
+    "qnodes",
+    "total_nodes",
+    "elapsed_s",
+    "nps",
 ]
+
+# Automatically include all SearchStats dataclass fields.
+# Avoid duplicates and the internal elapsed field.
+STAT_COLUMNS = [
+    field.name
+    for field in fields(SearchStats)
+    if field.name not in BASE_COLUMNS
+    and field.name != "elapsed"
+]
+
+# Derived statistics. Stored as ratios between 0 and 1.
+RATE_COLUMNS = [
+    "tt_hit_rate",
+    "first_move_cutoff_rate",
+    "qnode_ratio",
+    "pvs_research_rate",
+]
+
+COLUMNS = BASE_COLUMNS + STAT_COLUMNS + RATE_COLUMNS
 
 
 def load_positions(path: Path | None) -> list[tuple[str, str]]:
     if path is None:
         return [("startpos", START_FEN)]
+
     positions = []
-    for line_number, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+
+    for line_number, raw in enumerate(
+        path.read_text(encoding="utf-8-sig").splitlines(), 1
+    ):
         line = raw.strip()
+
         if not line or line.startswith("#"):
             continue
-        fields = line.split()
-        if len(fields) < 4:
-            raise ValueError(f"{path}:{line_number}: expected >=4 EPD/FEN fields")
-        # EPD consists of four position fields; FEN adds halfmove and fullmove.
-        # EPD operation text after the four fields is deliberately ignored.
-        fen = " ".join(fields[:4]) + " 0 1"
-        if len(fields) >= 6 and fields[4].isdigit() and fields[5].isdigit():
-            fen = " ".join(fields[:6])
-        load_fen(fen)  # Validate using the actual engine parser.
+
+        tokens = line.split()
+
+        if len(tokens) < 4:
+            raise ValueError(
+                f"{path}:{line_number}: expected >=4 EPD/FEN fields"
+            )
+
+        # EPD uses four position fields.
+        # FEN adds halfmove and fullmove counters.
+        fen = " ".join(tokens[:4]) + " 0 1"
+
+        if (
+            len(tokens) >= 6
+            and tokens[4].isdigit()
+            and tokens[5].isdigit()
+        ):
+            fen = " ".join(tokens[:6])
+
+        load_fen(fen)
+
         positions.append((f"line_{line_number}", fen))
+
     if not positions:
         raise ValueError(f"No positions in {path}")
+
     return positions
 
 
-def run_benchmark(positions, depth: int, repeats: int, net: Path | None,
-                  tt_mb: float) -> list[dict]:
+def make_row(name, run_number, result):
+    """Convert one search result to a complete CSV row."""
+    st = result["stats"]
+
+    row = {
+        "position": name,
+        "run": run_number,
+        "depth": result["depth"],
+        "bestmove": result["bestmove"],
+        "score_cp": result["score"],
+        "nodes": st.nodes,
+        "qnodes": st.qnodes,
+        "total_nodes": st.total_nodes,
+        "elapsed_s": result["time"],
+        "nps": st.nps,
+    }
+
+    # Export all existing and future dataclass counters.
+    for key, value in asdict(st).items():
+        if key not in row and key != "elapsed":
+            row[key] = value
+
+    # Derived ratios.
+    row["tt_hit_rate"] = st.tt_hit_rate
+    row["first_move_cutoff_rate"] = st.first_move_cutoff_rate
+
+    total = st.total_nodes
+
+    row["qnode_ratio"] = (
+        st.qnodes / total if total else 0.0
+    )
+
+    null_searches = getattr(
+        st, "pvs_null_window_searches", 0
+    )
+    researches = getattr(st, "pvs_researches", 0)
+
+    row["pvs_research_rate"] = (
+        researches / null_searches
+        if null_searches else 0.0
+    )
+
+    return row
+
+
+def run_benchmark(
+    positions,
+    depth: int,
+    repeats: int,
+    net: Path | None,
+    tt_mb: float,
+    use_delta: bool = True,
+) -> list[dict]:
+
     net_path = str(net) if net is not None else None
-    print("Warming up Numba (excluded from results)...", flush=True)
-    search(fen=START_FEN, net_path=net_path, max_depth=1, tt_mb=1, verbose=False)
+
+    print(
+        "Warming up Numba (excluded from results)...",
+        flush=True,
+    )
+
+    search(
+        fen=START_FEN,
+        net_path=net_path,
+        max_depth=1,
+        tt_mb=1,
+        verbose=False,
+        use_delta=use_delta,
+    )
+
     rows = []
+
     for name, fen in positions:
         results = []
+
         for run_number in range(1, repeats + 1):
-            result = search(fen=fen, net_path=net_path, max_depth=depth,
-                            tt_mb=tt_mb, verbose=False)
-            st = result["stats"]
-            row = {
-                "position": name, "run": run_number,
-                "depth": result["depth"], "bestmove": result["bestmove"],
-                "score_cp": result["score"], "nodes": st.nodes,
-                "qnodes": st.qnodes, "total_nodes": st.total_nodes,
-                "elapsed_s": result["time"], "nps": st.nps,
-                "eval_calls": st.eval_calls, "tt_probes": st.tt_probes,
-                "tt_hits": st.tt_hits, "tt_cutoffs": st.tt_cutoffs,
-                "beta_cutoffs": st.beta_cutoffs,
-                "first_move_cutoffs": st.first_move_cutoffs,
-                "legal_moves_searched": st.legal_moves_searched,
-            }
+
+            result = search(
+                fen=fen,
+                net_path=net_path,
+                max_depth=depth,
+                tt_mb=tt_mb,
+                verbose=False,
+                use_delta=use_delta,
+            )
+
+            row = make_row(name, run_number, result)
+
             rows.append(row)
             results.append(row)
-            print(f"{name:<15} run={run_number} depth={row['depth']} "
-                  f"best={row['bestmove']} score={row['score_cp']:+d} "
-                  f"nodes={row['total_nodes']:,} time={row['elapsed_s']:.3f}s "
-                  f"nps={row['nps']:,}", flush=True)
-        moves_scores = {(r["bestmove"], r["score_cp"], r["total_nodes"]) for r in results}
+
+            print(
+                f"{name:<15} "
+                f"run={run_number} "
+                f"depth={row['depth']} "
+                f"best={row['bestmove']} "
+                f"score={row['score_cp']:+d} "
+                f"nodes={row['total_nodes']:,} "
+                f"time={row['elapsed_s']:.3f}s "
+                f"nps={row['nps']:,}",
+                flush=True,
+            )
+
+        moves_scores = {
+            (r["bestmove"], r["score_cp"], r["total_nodes"])
+            for r in results
+        }
+
         if len(moves_scores) != 1:
-            print(f"WARNING: {name} changed result or node count between runs", file=sys.stderr)
-        print(f"  median time: {median(r['elapsed_s'] for r in results):.3f}s; "
-              f"median NPS: {median(r['nps'] for r in results):,.0f}")
+            print(
+                f"WARNING: {name} changed result or "
+                "node count between runs",
+                file=sys.stderr,
+            )
+
+        print(
+            f"  median time: "
+            f"{median(r['elapsed_s'] for r in results):.3f}s; "
+            f"median NPS: "
+            f"{median(r['nps'] for r in results):,.0f}"
+        )
+
     return rows
+
+
+def print_summary(rows):
+    """Print an aggregate summary using one run per position."""
+
+    positions = sorted(set(r["position"] for r in rows))
+
+    # Median time and one representative counter set per position.
+    total_nodes = 0
+    total_qnodes = 0
+    total_time = 0.0
+
+    counters = [
+        "eval_calls",
+        "tt_probes",
+        "tt_hits",
+        "tt_cutoffs",
+        "beta_cutoffs",
+        "first_move_cutoffs",
+        "pvs_null_window_searches",
+        "pvs_researches",
+        "aspiration_fail_low",
+        "aspiration_fail_high",
+        "aspiration_researches",
+        "aspiration_root_searches",
+        "q_delta_eligible",
+        "q_delta_margin_fail",
+        "q_delta_check_exempt",
+        "q_delta_pruned",
+    ]
+
+    totals = {key: 0 for key in counters}
+
+    for position in positions:
+        runs = [r for r in rows if r["position"] == position]
+
+        # Counters are deterministic across repeated searches.
+        representative = runs[0]
+
+        total_nodes += representative["total_nodes"]
+        total_qnodes += representative["qnodes"]
+
+        total_time += median(
+            r["elapsed_s"] for r in runs
+        )
+
+        for key in counters:
+            totals[key] += representative.get(key, 0)
+
+    overall_nps = (
+        int(total_nodes / total_time)
+        if total_time else 0
+    )
+
+    print("\n" + "=" * 55)
+    print("SEARCH BENCHMARK SUMMARY")
+    print("=" * 55)
+
+    print(f"Positions:             {len(positions)}")
+    print(f"Total nodes:           {total_nodes:,}")
+    print(f"Quiescence nodes:      {total_qnodes:,}")
+    print(f"Qnode ratio:           {total_qnodes / total_nodes:.2%}")
+    print(f"Total median time:     {total_time:.3f}s")
+    print(f"Weighted NPS:          {overall_nps:,}")
+
+    print("\nSearch statistics:")
+    print(f"NNUE evaluations:      {totals['eval_calls']:,}")
+    print(f"TT probes:             {totals['tt_probes']:,}")
+    print(f"TT hits:               {totals['tt_hits']:,}")
+    print(f"TT cutoffs:            {totals['tt_cutoffs']:,}")
+    print(f"Beta cutoffs:          {totals['beta_cutoffs']:,}")
+    print(f"First-move cutoffs:    {totals['first_move_cutoffs']:,}")
+
+    tt_rate = (
+        totals["tt_hits"] / totals["tt_probes"]
+        if totals["tt_probes"] else 0
+    )
+
+    first_rate = (
+        totals["first_move_cutoffs"] / totals["beta_cutoffs"]
+        if totals["beta_cutoffs"] else 0
+    )
+
+    print(f"TT hit rate:           {tt_rate:.2%}")
+    print(f"First-move rate:       {first_rate:.2%}")
+
+    print("\nPVS statistics:")
+    print(
+        f"Null-window searches:  "
+        f"{totals['pvs_null_window_searches']:,}"
+    )
+    print(
+        f"PVS re-searches:       "
+        f"{totals['pvs_researches']:,}"
+    )
+
+    print("\nAspiration statistics:")
+    print(
+        f"Fail-low:              "
+        f"{totals['aspiration_fail_low']:,}"
+    )
+    print(
+        f"Fail-high:             "
+        f"{totals['aspiration_fail_high']:,}"
+    )
+    print(
+        f"Re-searches:           "
+        f"{totals['aspiration_researches']:,}"
+    )
+    print(
+        f"Root searches:         "
+        f"{totals['aspiration_root_searches']:,}"
+    )
+
+    print("\nDelta-pruning statistics:")
+    print(f"Eligible legal captures: {totals['q_delta_eligible']:,}")
+    print(f"Below delta bound:       {totals['q_delta_margin_fail']:,}")
+    print(f"Checking captures kept:  {totals['q_delta_check_exempt']:,}")
+    print(f"Captures pruned:         {totals['q_delta_pruned']:,}")
+    print("=" * 55)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--positions", type=Path, default=None, help="FEN/EPD file, one position per line")
+
+    ap.add_argument(
+        "--positions",
+        type=Path,
+        default=None,
+        help="FEN/EPD file, one position per line",
+    )
     ap.add_argument("--depth", type=int, default=6)
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--net", type=Path, default=None)
     ap.add_argument("--tt-mb", type=float, default=32)
-    ap.add_argument("--csv", type=Path, default=ROOT / "benchmarks" / "results.csv")
+    ap.add_argument("--no-delta", action="store_true", help="Disable delta pruning")
+
+    ap.add_argument(
+        "--csv",
+        type=Path,
+        default=ROOT / "benchmarks" / "results.csv",
+    )
+
     args = ap.parse_args()
+
     if args.depth < 1 or args.repeats < 1 or args.tt_mb <= 0:
         ap.error("depth, repeats and tt-mb must be positive")
+
     positions = load_positions(args.positions)
-    print(f"Positions: {len(positions)} | Depth: {args.depth} | Repeats: {args.repeats}")
-    rows = run_benchmark(positions, args.depth, args.repeats, args.net, args.tt_mb)
-    args.csv.parent.mkdir(parents=True, exist_ok=True)
-    with args.csv.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=COLUMNS)
+
+    print(
+        f"Positions: {len(positions)} | "
+        f"Depth: {args.depth} | "
+        f"Repeats: {args.repeats}"
+    )
+
+    rows = run_benchmark(
+        positions,
+        args.depth,
+        args.repeats,
+        args.net,
+        args.tt_mb,
+        use_delta=not args.no_delta,
+    )
+
+    args.csv.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    with args.csv.open(
+        "w", newline="", encoding="utf-8"
+    ) as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=COLUMNS,
+        )
         writer.writeheader()
         writer.writerows(rows)
-    print(f"Saved: {args.csv}")
+
+    print_summary(rows)
+    print(f"\nSaved: {args.csv}")
 
 
 if __name__ == "__main__":
