@@ -42,13 +42,14 @@ INF = 32000
 STOP_CHECK_MASK = 1023  # Poll the shared stop flag every 1024 nodes
 MAX_MOVES = 256
 PIECE_VALUE = np.array([100, 320, 330, 500, 900, 0], dtype=np.int32)
+HISTORY_MAX = 4096  # Prevent unbounded growth; history scores remain below killers.
 
 
 # -----------------------------------------------------------------------------
 # Move ordering: TT move, captures (MVV-LVA), promotions
 # -----------------------------------------------------------------------------
 @njit(inline="always")
-def _order_score(pieces, state, move, tt_move, killers, ply, use_killers):
+def _order_score(pieces, state, move, tt_move, killers, ply, use_killers, history):
     # Reuse the best move found by an earlier TT search first.
     if int(move) == tt_move:
         return 100000
@@ -72,17 +73,21 @@ def _order_score(pieces, state, move, tt_move, killers, ply, use_killers):
             return 8000
         if int(move) == int(killers[ply, 1]):
             return 7000
+        # Learned ordering for non-killer quiet moves, independent of ply.
+        fr = M.move_source(move)
+        to = M.move_target(move)
+        return int(history[state[SIDE], fr, to])
     return value
 
 
 @njit(inline="always")
-def _next_move(moves, ply, first, count, pieces, state, tt_move, killers, use_killers):
+def _next_move(moves, ply, first, count, pieces, state, tt_move, killers, use_killers, history):
     """Select best remaining move in-place (no sorted-array allocations)."""
     # Selection ordering: swap the best remaining move into the current slot.
     best = first
     best_score = -999999
     for j in range(first, count):
-        score = _order_score(pieces, state, moves[ply, j], tt_move, killers, ply, use_killers)
+        score = _order_score(pieces, state, moves[ply, j], tt_move, killers, ply, use_killers, history)
         if score > best_score:
             best, best_score = j, score
     tmp = moves[ply, first]
@@ -144,7 +149,7 @@ def _repeated(hashes, ply, halfmove):
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
-                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers):
+                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history):
     stats[QNODES] += 1
     if (stats[QNODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
@@ -168,7 +173,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
     count = generate_moves(pieces, occupancy, state, moves[ply])
     legal_any = False
     for i in range(count):
-        move = _next_move(moves, ply, i, count, pieces, state, 0, killers, False)
+        move = _next_move(moves, ply, i, count, pieces, state, 0, killers, False, history)
         # When not checked, search captures/promotions only. For correct
         # stalemate detection, test quiet moves for legality if needed.
         tactical = M.is_capture(move) or M.is_promotion(move)
@@ -186,7 +191,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                 score = -_quiescence(
                     pieces, occupancy, state, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers,
+                    hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history,
                 )
                 unmake_move_hashed(
                     pieces, occupancy, state, move,
@@ -216,7 +221,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
 @njit(nogil=True)
 def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
              moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
-             out_bias, tt, stats, stop_flag, killers):
+             out_bias, tt, stats, stop_flag, killers, history):
     stats[NODES] += 1
     if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
@@ -229,7 +234,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         return _quiescence(
             pieces, occupancy, state, ply, alpha, beta,
             moves, undo, undo_hash, hash_key, hashes,
-            acc, ft, out, out_bias, stats, stop_flag, killers,
+            acc, ft, out, out_bias, stats, stop_flag, killers, history,
         )
 
     # TT can provide both a cutoff and a move to search first.
@@ -249,7 +254,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
     best = -INF
     best_move = 0
     for i in range(count):
-        move = _next_move(moves, ply, i, count, pieces, state, tt_move, killers, True)
+        move = _next_move(moves, ply, i, count, pieces, state, tt_move, killers, True, history)
         legal = make_move_hashed(
             pieces, occupancy, state, move,
             undo, undo_hash, hash_key, ply,
@@ -262,7 +267,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
             score = -_negamax(
                 pieces, occupancy, state, depth - 1, ply + 1,
                 -beta, -alpha, moves, undo, undo_hash,
-                hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers,
+                hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
             )
             if score > best:
                 best, best_move = score, int(move)
@@ -283,6 +288,14 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 if int(killers[ply, 0]) != int(move):
                     killers[ply, 1] = killers[ply, 0]
                     killers[ply, 0] = move
+                # Depth-squared bonus: deeper cutoffs carry more information.
+                # Saturate to keep ordering priority below the killer scores.
+                fr = M.move_source(move)
+                to = M.move_target(move)
+                side = state[SIDE]
+                history[side, fr, to] = min(
+                    HISTORY_MAX, history[side, fr, to] + depth * depth
+                )
             break
     if not legal_count:
         return -MATE_SCORE + ply if in_check(state[SIDE], pieces, occupancy[BOTH]) else 0
@@ -300,7 +313,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _root(pieces, occupancy, state, depth, moves, undo, undo_hash,
-          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers):
+          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history):
     count = generate_moves(pieces, occupancy, state, moves[0])
     _, _, _, tt_move, _, _ = probe_tt(tt, hash_key[0], depth, -INF, INF, 0)
     best = -INF
@@ -308,7 +321,7 @@ def _root(pieces, occupancy, state, depth, moves, undo, undo_hash,
     legal_count = 0
     alpha, beta = -INF, INF
     for i in range(count):
-        move = _next_move(moves, 0, i, count, pieces, state, tt_move, killers, True)
+        move = _next_move(moves, 0, i, count, pieces, state, tt_move, killers, True, history)
         legal = make_move_hashed(pieces, occupancy, state, move,
                                  undo, undo_hash, hash_key, 0)
         if legal:
@@ -317,7 +330,7 @@ def _root(pieces, occupancy, state, depth, moves, undo, undo_hash,
             hashes[1] = hash_key[0]
             score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                               -beta, -alpha, moves, undo, undo_hash,
-                              hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers)
+                              hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history)
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
@@ -379,6 +392,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     tt = create_tt(tt_mb)
     stats = create_stats()
     killers = np.zeros((MAX_PLY, 2), dtype=np.uint16)
+    history = np.zeros((2, 64, 64), dtype=np.int32)
     result = {
         "bestmove": "0000",
         "move": 0,
@@ -395,7 +409,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         new_generation(tt)
         mv, score = _root(
             pieces, occupancy, state, depth, moves, undo,
-            undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers,
+            undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history,
         )
         if stop_flag[0]:
             break  # Discard interrupted iteration.
