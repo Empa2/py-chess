@@ -37,7 +37,16 @@ NMP_FAIL_HIGH = 27
 NMP_VERIFICATIONS = 28
 NMP_VERIFICATION_REJECTS = 29
 NMP_CUTOFFS = 30
-STATS_COUNT = 31
+LMR_ELIGIBLE = 31
+LMR_REDUCTIONS = 32
+LMR_FAIL_LOW = 33
+LMR_RESEARCHES = 34
+LMR_RESEARCH_FAIL_HIGH = 35
+LMR_RESEARCH_REJECTS = 36
+LMR_SKIPPED_CHECK = 37
+LMR_SKIPPED_TACTICAL = 38
+LMR_SKIPPED_PRIORITY = 39
+STATS_COUNT = 40
 
 
 @dataclass
@@ -74,9 +83,26 @@ class SearchStats:
     nmp_verifications: int = 0
     nmp_verification_rejects: int = 0
     nmp_cutoffs: int = 0
+    lmr_eligible: int = 0
+    lmr_reductions: int = 0
+    lmr_fail_low: int = 0
+    lmr_researches: int = 0
+    lmr_research_fail_high: int = 0
+    lmr_research_rejects: int = 0
+    lmr_skipped_check: int = 0
+    lmr_skipped_tactical: int = 0
+    lmr_skipped_priority: int = 0
     depth: int = 0
     elapsed: float = 0.0
     nps: int = 0
+
+    @property
+    def lmr_research_rate(self):
+        return self.lmr_researches / self.lmr_reductions if self.lmr_reductions else 0.0
+
+    @property
+    def lmr_reject_rate(self):
+        return self.lmr_research_rejects / self.lmr_researches if self.lmr_researches else 0.0
 
     @property
     def qnode_ratio(self):
@@ -142,6 +168,15 @@ def get_stats(raw, depth=0, elapsed=0.0):
         nmp_verifications=int(raw[NMP_VERIFICATIONS]),
         nmp_verification_rejects=int(raw[NMP_VERIFICATION_REJECTS]),
         nmp_cutoffs=int(raw[NMP_CUTOFFS]),
+        lmr_eligible=int(raw[LMR_ELIGIBLE]),
+        lmr_reductions=int(raw[LMR_REDUCTIONS]),
+        lmr_fail_low=int(raw[LMR_FAIL_LOW]),
+        lmr_researches=int(raw[LMR_RESEARCHES]),
+        lmr_research_fail_high=int(raw[LMR_RESEARCH_FAIL_HIGH]),
+        lmr_research_rejects=int(raw[LMR_RESEARCH_REJECTS]),
+        lmr_skipped_check=int(raw[LMR_SKIPPED_CHECK]),
+        lmr_skipped_tactical=int(raw[LMR_SKIPPED_TACTICAL]),
+        lmr_skipped_priority=int(raw[LMR_SKIPPED_PRIORITY]),
         depth=int(depth),
         elapsed=elapsed,
         nps=int((int(raw[NODES]) + int(raw[QNODES])) / elapsed) if elapsed > 0 else 0,

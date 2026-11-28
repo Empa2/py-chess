@@ -54,6 +54,8 @@ RATE_COLUMNS = [
     "first_move_cutoff_rate",
     "qnode_ratio",
     "pvs_research_rate",
+    "lmr_research_rate",
+    "lmr_reject_rate",
 ]
 
 COLUMNS = BASE_COLUMNS + STAT_COLUMNS + RATE_COLUMNS
@@ -143,6 +145,9 @@ def make_row(name, run_number, result):
         if null_searches else 0.0
     )
 
+    row["lmr_research_rate"] = st.lmr_research_rate
+    row["lmr_reject_rate"] = st.lmr_reject_rate
+
     return row
 
 
@@ -154,6 +159,7 @@ def run_benchmark(
     tt_mb: float,
     use_delta: bool = True,
     use_nmp: bool = True,
+    use_lmr: bool = True,
 ) -> list[dict]:
 
     net_path = str(net) if net is not None else None
@@ -171,6 +177,7 @@ def run_benchmark(
         verbose=False,
         use_delta=use_delta,
         use_nmp=use_nmp,
+        use_lmr=use_lmr,
     )
 
     rows = []
@@ -188,6 +195,7 @@ def run_benchmark(
                 verbose=False,
                 use_delta=use_delta,
                 use_nmp=use_nmp,
+                use_lmr=use_lmr,
             )
 
             row = make_row(name, run_number, result)
@@ -263,6 +271,15 @@ def print_summary(rows):
         "nmp_verifications",
         "nmp_verification_rejects",
         "nmp_cutoffs",
+        "lmr_eligible",
+        "lmr_reductions",
+        "lmr_fail_low",
+        "lmr_researches",
+        "lmr_research_fail_high",
+        "lmr_research_rejects",
+        "lmr_skipped_check",
+        "lmr_skipped_tactical",
+        "lmr_skipped_priority",
     ]
 
     totals = {key: 0 for key in counters}
@@ -361,6 +378,23 @@ def print_summary(rows):
     print(f"Verifications:          {totals['nmp_verifications']:,}")
     print(f"Verification rejected:  {totals['nmp_verification_rejects']:,}")
     print(f"NMP cutoffs:            {totals['nmp_cutoffs']:,}")
+    print("\nLate-move reductions statistics:")
+    for key, label in [
+        ("lmr_eligible", "Eligible late moves"),
+        ("lmr_reductions", "LMR reductions"),
+        ("lmr_fail_low", "Reduced fail-lows"),
+        ("lmr_researches", "Full-depth re-searches"),
+        ("lmr_research_fail_high", "Re-search beta cutoffs"),
+        ("lmr_research_rejects", "Re-search rejects"),
+        ("lmr_skipped_check", "Skipped (check)"),
+        ("lmr_skipped_tactical", "Skipped (tactical)"),
+        ("lmr_skipped_priority", "Skipped (TT/killer)"),
+    ]:
+        print(f"{label:<26}{totals[key]:,}")
+    reductions = totals["lmr_reductions"]
+    researches = totals["lmr_researches"]
+    print(f"LMR re-search rate:       {researches / reductions:.2%}" if reductions else "LMR re-search rate:       n/a")
+    print(f"LMR rejection rate:       {totals['lmr_research_rejects'] / researches:.2%}" if researches else "LMR rejection rate:       n/a")
     print("=" * 55)
 
 
@@ -379,6 +413,7 @@ def main():
     ap.add_argument("--tt-mb", type=float, default=32)
     ap.add_argument("--no-delta", action="store_true", help="Disable delta pruning")
     ap.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
+    ap.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
 
     ap.add_argument(
         "--csv",
@@ -407,6 +442,7 @@ def main():
         args.tt_mb,
         use_delta=not args.no_delta,
         use_nmp=not args.no_nmp,
+        use_lmr=not args.no_lmr,
     )
 
     args.csv.parent.mkdir(

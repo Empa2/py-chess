@@ -33,6 +33,9 @@ from .search_stats import (
     Q_DELTA_ELIGIBLE, Q_DELTA_MARGIN_FAIL, Q_DELTA_CHECK_EXEMPT, Q_DELTA_PRUNED,
     NMP_ATTEMPTS, NMP_SKIPPED_MATERIAL, NMP_SKIPPED_STATIC,
     NMP_FAIL_HIGH, NMP_VERIFICATIONS, NMP_VERIFICATION_REJECTS, NMP_CUTOFFS,
+    LMR_ELIGIBLE, LMR_REDUCTIONS, LMR_FAIL_LOW, LMR_RESEARCHES,
+    LMR_RESEARCH_FAIL_HIGH, LMR_RESEARCH_REJECTS, LMR_SKIPPED_CHECK,
+    LMR_SKIPPED_TACTICAL, LMR_SKIPPED_PRIORITY,
     create_stats, get_stats,
 )
 from .tt import (
@@ -498,8 +501,25 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     and int(move) != int(killers[ply, 1])
                     and not in_check(state[SIDE], pieces, occupancy[BOTH])
                 )
+                # Count late moves examined for LMR. Classify each skipped
+                # candidate by its first exclusion reason (exclusive buckets).
+                if (checks & CHECK_LMR) != 0 and depth >= LMR_MIN_DEPTH and legal_count >= LMR_MIN_MOVES:
+                    stats[LMR_ELIGIBLE] += 1
+                    if not late_quiet:
+                        if check:
+                            stats[LMR_SKIPPED_CHECK] += 1
+                        elif M.is_capture(move) or M.is_promotion(move):
+                            stats[LMR_SKIPPED_TACTICAL] += 1
+                        elif (int(move) == tt_move or int(move) == int(killers[ply, 0])
+                              or int(move) == int(killers[ply, 1])):
+                            stats[LMR_SKIPPED_PRIORITY] += 1
+                        else:
+                            # Remaining exclusion in the original condition:
+                            # the quiet move gives check to the opponent.
+                            stats[LMR_SKIPPED_CHECK] += 1
                 stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 if late_quiet:
+                    stats[LMR_REDUCTIONS] += 1
                     score = -_negamax(
                         pieces, occupancy, state,
                         depth - 1 - LMR_REDUCTION, ply + 1,
@@ -507,15 +527,24 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                         hash_key, hashes, acc, ft, out, out_bias, tt,
                         stats, stop_flag, killers, history, offset, checks, True,
                     )
-                    if not stop_flag[0] and score > alpha:
-                        # A reduced fail-high must never be trusted alone.
-                        stats[PVS_NULL_WINDOW_SEARCHES] += 1
-                        score = -_negamax(
-                            pieces, occupancy, state, depth - 1, ply + 1,
-                            -alpha - 1, -alpha, moves, undo, undo_hash,
-                            hash_key, hashes, acc, ft, out, out_bias, tt,
-                            stats, stop_flag, killers, history, offset, checks, True,
-                        )
+                    if not stop_flag[0]:
+                        if score <= alpha:
+                            stats[LMR_FAIL_LOW] += 1
+                        else:
+                            # A reduced fail-high must never be trusted alone.
+                            stats[LMR_RESEARCHES] += 1
+                            stats[PVS_NULL_WINDOW_SEARCHES] += 1
+                            score = -_negamax(
+                                pieces, occupancy, state, depth - 1, ply + 1,
+                                -alpha - 1, -alpha, moves, undo, undo_hash,
+                                hash_key, hashes, acc, ft, out, out_bias, tt,
+                                stats, stop_flag, killers, history, offset, checks, True,
+                            )
+                            if not stop_flag[0]:
+                                if score >= beta:
+                                    stats[LMR_RESEARCH_FAIL_HIGH] += 1
+                                if score <= alpha:
+                                    stats[LMR_RESEARCH_REJECTS] += 1
                 else:
                     score = -_negamax(
                         pieces, occupancy, state, depth - 1, ply + 1,
