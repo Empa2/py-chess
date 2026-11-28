@@ -30,7 +30,14 @@ Q_DELTA_ELIGIBLE = 20
 Q_DELTA_MARGIN_FAIL = 21
 Q_DELTA_CHECK_EXEMPT = 22
 Q_DELTA_PRUNED = 23
-STATS_COUNT = 24
+NMP_ATTEMPTS = 24
+NMP_SKIPPED_MATERIAL = 25
+NMP_SKIPPED_STATIC = 26
+NMP_FAIL_HIGH = 27
+NMP_VERIFICATIONS = 28
+NMP_VERIFICATION_REJECTS = 29
+NMP_CUTOFFS = 30
+STATS_COUNT = 31
 
 
 @dataclass
@@ -60,6 +67,13 @@ class SearchStats:
     q_delta_margin_fail: int = 0
     q_delta_check_exempt: int = 0
     q_delta_pruned: int = 0
+    nmp_attempts: int = 0
+    nmp_skipped_material: int = 0
+    nmp_skipped_static: int = 0
+    nmp_fail_high: int = 0
+    nmp_verifications: int = 0
+    nmp_verification_rejects: int = 0
+    nmp_cutoffs: int = 0
     depth: int = 0
     elapsed: float = 0.0
     nps: int = 0
@@ -121,6 +135,13 @@ def get_stats(raw, depth=0, elapsed=0.0):
         q_delta_margin_fail=int(raw[Q_DELTA_MARGIN_FAIL]),
         q_delta_check_exempt=int(raw[Q_DELTA_CHECK_EXEMPT]),
         q_delta_pruned=int(raw[Q_DELTA_PRUNED]),
+        nmp_attempts=int(raw[NMP_ATTEMPTS]),
+        nmp_skipped_material=int(raw[NMP_SKIPPED_MATERIAL]),
+        nmp_skipped_static=int(raw[NMP_SKIPPED_STATIC]),
+        nmp_fail_high=int(raw[NMP_FAIL_HIGH]),
+        nmp_verifications=int(raw[NMP_VERIFICATIONS]),
+        nmp_verification_rejects=int(raw[NMP_VERIFICATION_REJECTS]),
+        nmp_cutoffs=int(raw[NMP_CUTOFFS]),
         depth=int(depth),
         elapsed=elapsed,
         nps=int((int(raw[NODES]) + int(raw[QNODES])) / elapsed) if elapsed > 0 else 0,

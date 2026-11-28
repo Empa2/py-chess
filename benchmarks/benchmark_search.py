@@ -153,6 +153,7 @@ def run_benchmark(
     net: Path | None,
     tt_mb: float,
     use_delta: bool = True,
+    use_nmp: bool = True,
 ) -> list[dict]:
 
     net_path = str(net) if net is not None else None
@@ -169,6 +170,7 @@ def run_benchmark(
         tt_mb=1,
         verbose=False,
         use_delta=use_delta,
+        use_nmp=use_nmp,
     )
 
     rows = []
@@ -185,6 +187,7 @@ def run_benchmark(
                 tt_mb=tt_mb,
                 verbose=False,
                 use_delta=use_delta,
+                use_nmp=use_nmp,
             )
 
             row = make_row(name, run_number, result)
@@ -253,6 +256,13 @@ def print_summary(rows):
         "q_delta_margin_fail",
         "q_delta_check_exempt",
         "q_delta_pruned",
+        "nmp_attempts",
+        "nmp_skipped_material",
+        "nmp_skipped_static",
+        "nmp_fail_high",
+        "nmp_verifications",
+        "nmp_verification_rejects",
+        "nmp_cutoffs",
     ]
 
     totals = {key: 0 for key in counters}
@@ -343,6 +353,14 @@ def print_summary(rows):
     print(f"Below delta bound:       {totals['q_delta_margin_fail']:,}")
     print(f"Checking captures kept:  {totals['q_delta_check_exempt']:,}")
     print(f"Captures pruned:         {totals['q_delta_pruned']:,}")
+    print("\nNull-move pruning statistics:")
+    print(f"NMP attempts:           {totals['nmp_attempts']:,}")
+    print(f"Skipped (low material): {totals['nmp_skipped_material']:,}")
+    print(f"Skipped (static eval):  {totals['nmp_skipped_static']:,}")
+    print(f"Null fail-highs:        {totals['nmp_fail_high']:,}")
+    print(f"Verifications:          {totals['nmp_verifications']:,}")
+    print(f"Verification rejected:  {totals['nmp_verification_rejects']:,}")
+    print(f"NMP cutoffs:            {totals['nmp_cutoffs']:,}")
     print("=" * 55)
 
 
@@ -360,6 +378,7 @@ def main():
     ap.add_argument("--net", type=Path, default=None)
     ap.add_argument("--tt-mb", type=float, default=32)
     ap.add_argument("--no-delta", action="store_true", help="Disable delta pruning")
+    ap.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
 
     ap.add_argument(
         "--csv",
@@ -387,6 +406,7 @@ def main():
         args.net,
         args.tt_mb,
         use_delta=not args.no_delta,
+        use_nmp=not args.no_nmp,
     )
 
     args.csv.parent.mkdir(

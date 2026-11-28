@@ -11,8 +11,9 @@ from time import perf_counter
 import numpy as np
 from numba import njit
 
-from .board import load_fen, START_FEN, SIDE, HALFMOVE, get_piece_at
+from .board import load_fen, START_FEN, SIDE, HALFMOVE, EN_PASSANT, CASTLING, get_piece_at
 from .constants import WHITE, BOTH
+from .bitboard import pop_count
 from . import move as M
 from .movegen import generate_moves, in_check
 from .zobrist import compute_hash, make_move_hashed, unmake_move_hashed
@@ -30,6 +31,8 @@ from .search_stats import (
     Q_STAND_PAT_CUTOFFS, Q_BETA_CUTOFFS,
     QUIET_BETA_CUTOFFS, KILLER_BETA_CUTOFFS, HISTORY_BETA_CUTOFFS,
     Q_DELTA_ELIGIBLE, Q_DELTA_MARGIN_FAIL, Q_DELTA_CHECK_EXEMPT, Q_DELTA_PRUNED,
+    NMP_ATTEMPTS, NMP_SKIPPED_MATERIAL, NMP_SKIPPED_STATIC,
+    NMP_FAIL_HIGH, NMP_VERIFICATIONS, NMP_VERIFICATION_REJECTS, NMP_CUTOFFS,
     create_stats, get_stats,
 )
 from .tt import (
@@ -59,8 +62,12 @@ CHECK_MATERIAL = 1
 CHECK_REPETITION = 2
 CHECK_STALEMATE = 4
 CHECK_DELTA = 8
+CHECK_NMP = 16
+NMP_REDUCTION = 2
+NMP_MIN_DEPTH = 3
+NMP_VERIFY_DEPTH = 6
 DELTA_MARGIN = 200  # Centipawns. Experimental; adjust only after benchmarking.
-ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE | CHECK_DELTA
+ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE | CHECK_DELTA | CHECK_NMP
 
 
 
@@ -315,7 +322,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
 @njit(nogil=True)
 def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
              moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
-             out_bias, tt, stats, stop_flag, killers, history, offset, checks):
+             out_bias, tt, stats, stop_flag, killers, history, offset, checks, allow_null):
     stats[NODES] += 1
     if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
@@ -359,6 +366,77 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         stats[TT_CUTOFFS] += 1
         return tt_score
 
+    # Null Move Pruning (V7). Search a synthetic pass with a reduced depth.
+    # - No NMP in check, PV/full-window nodes, mate windows or claim positions.
+    # - Pawn-only/very sparse material is excluded for zugzwang safety.
+    # - The pass is NOT a game move: no halfmove increment, no repetition
+    #   claims in the synthetic subtree, and no NNUE feature updates.
+    if ((checks & CHECK_NMP) and allow_null and not check and not claimable
+            and depth >= NMP_MIN_DEPTH and beta - alpha == 1
+            and -MATE_SCORE + MAX_PLY < beta < MATE_SCORE - MAX_PLY):
+        side = state[SIDE]
+        own = side * 6
+        # A minimum of two non-pawn pieces (excluding king) is deliberately
+        # conservative. K+P or K+R+P endings may contain zugzwang.
+        nonpawn = pop_count(pieces[own + 1] | pieces[own + 2] |
+                            pieces[own + 3] | pieces[own + 4])
+        if nonpawn < 2:
+            stats[NMP_SKIPPED_MATERIAL] += 1
+        else:
+            stats[NMP_ATTEMPTS] += 1
+            static_eval = evaluate_accumulators(acc[ply], side, out, out_bias)
+            stats[EVAL_CALLS] += 1
+            if static_eval < beta:
+                stats[NMP_SKIPPED_STATIC] += 1
+            else:
+                old_side = state[SIDE]
+                old_ep = state[EN_PASSANT]
+                old_key = hash_key[0]
+                state[SIDE] = 1 - old_side
+                state[EN_PASSANT] = -1
+                hash_key[0] = compute_hash(pieces, state[SIDE],
+                                           state[CASTLING], state[EN_PASSANT])
+                hashes[offset + ply + 1] = hash_key[0]
+                for c in range(2):
+                    for j in range(HIDDEN):
+                        acc[ply + 1, c, j] = acc[ply, c, j]
+                # No repetition tests in this synthetic search history.
+                null_score = -_negamax(
+                    pieces, occupancy, state, max(0, depth - 1 - NMP_REDUCTION),
+                    ply + 1, -beta, -beta + 1,
+                    moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
+                    out_bias, tt, stats, stop_flag, killers, history, offset,
+                    checks & ~CHECK_REPETITION, False,
+                )
+                # Restore even when stop was requested.
+                state[SIDE] = old_side
+                state[EN_PASSANT] = old_ep
+                hash_key[0] = old_key
+                if stop_flag[0]:
+                    return 0
+                if null_score >= beta:
+                    stats[NMP_FAIL_HIGH] += 1
+                    if depth >= NMP_VERIFY_DEPTH:
+                        stats[NMP_VERIFICATIONS] += 1
+                        verify_score = _negamax(
+                            pieces, occupancy, state,
+                            depth - 1 - NMP_REDUCTION, ply,
+                            beta - 1, beta,
+                            moves, undo, undo_hash, hash_key, hashes, acc, ft,
+                            out, out_bias, tt, stats, stop_flag, killers,
+                            history, offset, checks, False,
+                        )
+                        if stop_flag[0]:
+                            return 0
+                        if verify_score < beta:
+                            stats[NMP_VERIFICATION_REJECTS] += 1
+                        else:
+                            stats[NMP_CUTOFFS] += 1
+                            return beta
+                    else:
+                        stats[NMP_CUTOFFS] += 1
+                        return beta
+
     # Explore pseudolegal moves, undoing even moves found illegal.
     count = generate_moves(pieces, occupancy, state, moves[ply])
     legal_count = 0
@@ -380,7 +458,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks, True,
                 )
             else:
                 # PVS: test later moves with a null window first.
@@ -388,7 +466,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -alpha - 1, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks, True,
                 )
                 # A move improving alpha but not failing high needs an exact re-search.
                 if not stop_flag[0] and alpha < score < beta:
@@ -396,7 +474,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     score = -_negamax(
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -beta, -alpha, moves, undo, undo_hash,
-                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks,
+                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks, True,
                     )
             if score > best:
                 best, best_move = score, int(move)
@@ -474,17 +552,17 @@ def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
             if legal_count == 1:
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -beta, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks, True)
             else:
                 stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -alpha - 1, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks, True)
                 if not stop_flag[0] and alpha < score < beta:
                     stats[PVS_RESEARCHES] += 1
                     score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                       -beta, -alpha, moves, undo, undo_hash,
-                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks)
+                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks, True)
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
@@ -525,12 +603,13 @@ def move_to_uci(move):
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            stop_flag=None, on_depth=None, position_history=None,
            check_material=True, check_repetition=True, check_stalemate=True,
-           use_delta=True):
+           use_delta=True, use_nmp=True):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
     checks = ((CHECK_MATERIAL if check_material else 0)
               | (CHECK_REPETITION if check_repetition else 0)
               | (CHECK_STALEMATE if check_stalemate else 0)
-              | (CHECK_DELTA if use_delta else 0))
+              | (CHECK_DELTA if use_delta else 0)
+              | (CHECK_NMP if use_nmp else 0))
     # UCI passes a shared int32[1] stop flag; default is never stopped.
     if stop_flag is None:
         stop_flag = np.zeros(1, dtype=np.int32)
@@ -660,9 +739,10 @@ if __name__ == "__main__":
     parser.add_argument("--no-repetition", action="store_true", help="PROFILE ONLY: skip repetition detection")
     parser.add_argument("--no-stalemate", action="store_true", help="PROFILE ONLY: skip quiescence stand-pat stalemate guard")
     parser.add_argument("--no-delta", action="store_true", help="Disable experimental quiescence delta pruning")
+    parser.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     args = parser.parse_args()
     print(search(args.fen, args.net, args.depth, args.tt_mb,
                  check_material=not args.no_material,
                  check_repetition=not args.no_repetition,
                  check_stalemate=not args.no_stalemate,
-                 use_delta=not args.no_delta))
+                 use_delta=not args.no_delta, use_nmp=not args.no_nmp))
