@@ -42,7 +42,7 @@ def _attacker(boards, occ, square, side):
     return -1, -1
 
 
-@njit
+@njit(cache=True)
 def see(pieces, state, move):
     """Return SEE in centipawns, from side-to-move perspective."""
     source = M.move_source(move)
@@ -58,7 +58,7 @@ def see(pieces, state, move):
     if victim < 0 and not M.is_promotion(move):
         return 0
 
-    gains = np.zeros(32, dtype=np.int32)
+    gains = np.empty(32, dtype=np.int32)
     gains[0] = VALUES[victim % 6] if victim >= 0 else 0
     promoted = M.promotion_piece(move)
     moved_kind = mover % 6
