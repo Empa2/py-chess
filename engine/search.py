@@ -17,6 +17,7 @@ from .bitboard import pop_count
 from .see import see
 from . import move as M
 from .movegen import generate_moves, in_check
+from .make_move import make_move, unmake_move
 from .zobrist import compute_hash, make_move_hashed, unmake_move_hashed
 from .nnue import HIDDEN, load_nnue, refresh_accumulators, evaluate_accumulators
 from .nnue_accumulator import update_accumulator_stack
@@ -235,10 +236,10 @@ def _has_legal_move(pieces, occupancy, state, ply, moves, undo,
     count = generate_moves(pieces, occupancy, state, moves[ply])
     for i in range(count):
         move = moves[ply, i]
-        legal = make_move_hashed(pieces, occupancy, state, move,
-                                 undo, undo_hash, hash_key, ply)
-        unmake_move_hashed(pieces, occupancy, state, move,
-                           undo, undo_hash, hash_key, ply)
+        # V10.5: This probe never searches the child or reads its hash.
+        # Always restore the board, including after an illegal move.
+        legal = make_move(pieces, occupancy, state, move, undo, ply)
+        unmake_move(pieces, occupancy, state, move, undo, ply)
         if legal:
             return True
     return False
