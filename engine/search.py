@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 from time import perf_counter
 import numpy as np
-from numba import njit
+from numba import njit, types
 
 from .board import load_fen, START_FEN, SIDE, HALFMOVE, EN_PASSANT, CASTLING, get_piece_at
 from .constants import WHITE, BOTH
@@ -50,6 +50,33 @@ from .tt import (
     TT_UPPER,
     MATE_SCORE,
     MAX_PLY,
+)
+
+# Experimental explicit Numba signatures (V10 cache test).
+# All array types are C-contiguous, matching inspect_numba.py output.
+U64_1 = types.uint64[::1]
+U64_2 = types.uint64[:, ::1]
+U16_2 = types.uint16[:, ::1]
+U8_1 = types.uint8[::1]
+U8_2 = types.uint8[:, ::1]
+I32_1 = types.int32[::1]
+I32_2 = types.int32[:, ::1]
+I32_3 = types.int32[:, :, ::1]
+I16_1 = types.int16[::1]
+I16_2 = types.int16[:, ::1]
+I64_1 = types.int64[::1]
+I64 = types.int64
+
+TT_TYPE = types.Tuple((U64_2, I32_2, I16_2, U16_2, U8_2, U8_2, U8_1))
+QUIESCENCE_SIG = I64(
+    U64_1, U64_1, I32_1, I64, I64, I64, U16_2, I32_2,
+    U64_1, U64_1, U64_1, I32_3, I16_2, I16_1, I64,
+    I64_1, I32_1, U16_2, I32_3, I64, I64,
+)
+NEGAMAX_SIG = I64(
+    U64_1, U64_1, I32_1, I64, I64, I64, I64, U16_2, I32_2,
+    U64_1, U64_1, U64_1, I32_3, I16_2, I16_1, I64, TT_TYPE,
+    I64_1, I32_1, U16_2, I32_3, U16_2, I64, I64, types.boolean,
 )
 
 # -----------------------------------------------------------------------------
@@ -218,7 +245,7 @@ def _has_legal_move(pieces, occupancy, state, ply, moves, undo,
 # -----------------------------------------------------------------------------
 # Quiescence search: extend tactical positions past depth zero
 # -----------------------------------------------------------------------------
-@njit(nogil=True)
+@njit(QUIESCENCE_SIG, nogil=True, cache=True)
 def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                 undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, offset, checks):
     stats[QNODES] += 1
@@ -345,7 +372,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
 # -----------------------------------------------------------------------------
 # Main alpha-beta / negamax search
 # -----------------------------------------------------------------------------
-@njit(nogil=True)
+@njit(nogil=True, cache=True)
 def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
              moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
              out_bias, tt, stats, stop_flag, killers, history, quiet_tried, offset, checks, allow_null):
@@ -655,6 +682,12 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
     if not claimable:
         store_tt(tt, hash_key[0], depth, best, bound, best_move, ply)
     return best
+
+
+# Compile the explicit signature AFTER _negamax is bound to its global name.
+# An eager @njit(NEGAMAX_SIG, ...) decorator can fail on recursive functions
+# because its own dispatcher has not yet been assigned to _negamax.
+_negamax.compile(NEGAMAX_SIG)
 
 
 # -----------------------------------------------------------------------------
