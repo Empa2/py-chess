@@ -39,6 +39,7 @@ from .tt import (
 # Constants
 # -----------------------------------------------------------------------------
 INF = 32000
+STOP_CHECK_MASK = 1023  # Poll the shared stop flag every 1024 nodes
 MAX_MOVES = 256
 PIECE_VALUE = np.array([100, 320, 330, 500, 900, 0], dtype=np.int32)
 
@@ -134,10 +135,12 @@ def _repeated(hashes, ply, halfmove):
 # -----------------------------------------------------------------------------
 # Quiescence search: extend tactical positions past depth zero
 # -----------------------------------------------------------------------------
-@njit
+@njit(nogil=True)
 def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
-                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats):
+                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag):
     stats[QNODES] += 1
+    if (stats[QNODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
+        return 0
     side = state[SIDE]
     check = in_check(side, pieces, occupancy[BOTH])
     if ply >= MAX_PLY - 1:
@@ -176,12 +179,14 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                 score = -_quiescence(
                     pieces, occupancy, state, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, stats,
+                    hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag,
                 )
                 unmake_move_hashed(
                     pieces, occupancy, state, move,
                     undo, undo_hash, hash_key, ply,
                 )
+                if stop_flag[0]:
+                    return 0
                 if score >= beta:
                     return score
                 if score > alpha:
@@ -191,6 +196,8 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
             pieces, occupancy, state, move,
             undo, undo_hash, hash_key, ply,
         )
+        if stop_flag[0]:
+            return 0
     if not legal_any:
         return -MATE_SCORE + ply if check else 0
     return alpha
@@ -199,11 +206,13 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
 # -----------------------------------------------------------------------------
 # Main alpha-beta / negamax search
 # -----------------------------------------------------------------------------
-@njit
+@njit(nogil=True)
 def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
              moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
-             out_bias, tt, stats):
+             out_bias, tt, stats, stop_flag):
     stats[NODES] += 1
+    if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
+        return 0
     if ply >= MAX_PLY - 1:
         stats[EVAL_CALLS] += 1
         return evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
@@ -213,7 +222,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         return _quiescence(
             pieces, occupancy, state, ply, alpha, beta,
             moves, undo, undo_hash, hash_key, hashes,
-            acc, ft, out, out_bias, stats,
+            acc, ft, out, out_bias, stats, stop_flag,
         )
 
     # TT can provide both a cutoff and a move to search first.
@@ -246,7 +255,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
             score = -_negamax(
                 pieces, occupancy, state, depth - 1, ply + 1,
                 -beta, -alpha, moves, undo, undo_hash,
-                hash_key, hashes, acc, ft, out, out_bias, tt, stats,
+                hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag,
             )
             if score > best:
                 best, best_move = score, int(move)
@@ -256,6 +265,8 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
             pieces, occupancy, state, move,
             undo, undo_hash, hash_key, ply,
         )
+        if stop_flag[0]:
+            return 0
         if legal and alpha >= beta:
             stats[BETA_CUTOFFS] += 1
             if legal_count == 1:
@@ -275,9 +286,9 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
 # -----------------------------------------------------------------------------
 # Root search: returns both best move and evaluation
 # -----------------------------------------------------------------------------
-@njit
+@njit(nogil=True)
 def _root(pieces, occupancy, state, depth, moves, undo, undo_hash,
-          hash_key, hashes, acc, ft, out, out_bias, tt, stats):
+          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag):
     count = generate_moves(pieces, occupancy, state, moves[0])
     _, _, _, tt_move, _, _ = probe_tt(tt, hash_key[0], depth, -INF, INF, 0)
     best = -INF
@@ -294,13 +305,15 @@ def _root(pieces, occupancy, state, depth, moves, undo, undo_hash,
             hashes[1] = hash_key[0]
             score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                               -beta, -alpha, moves, undo, undo_hash,
-                              hash_key, hashes, acc, ft, out, out_bias, tt, stats)
+                              hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag)
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
                 alpha = score
         unmake_move_hashed(pieces, occupancy, state, move,
                            undo, undo_hash, hash_key, 0)
+        if stop_flag[0]:
+            return 0, 0
     if legal_count == 0:
         return 0, (
             -MATE_SCORE if in_check(state[SIDE], pieces, occupancy[BOTH]) else 0
@@ -322,8 +335,12 @@ def move_to_uci(move):
 # -----------------------------------------------------------------------------
 # Public interface: iterative deepening and reporting
 # -----------------------------------------------------------------------------
-def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True):
+def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
+           stop_flag=None, on_depth=None):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
+    # UCI passes a shared int32[1] stop flag; default is never stopped.
+    if stop_flag is None:
+        stop_flag = np.zeros(1, dtype=np.int32)
     # Validate parameters before loading the model and allocating stacks.
     if max_depth < 1 or max_depth >= MAX_PLY - 2:
         raise ValueError(f"max_depth must be in [1, {MAX_PLY - 3}]")
@@ -360,11 +377,15 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True):
     }
     t0 = perf_counter()
     for depth in range(1, max_depth + 1):
+        if stop_flag[0]:
+            break
         new_generation(tt)
         mv, score = _root(
             pieces, occupancy, state, depth, moves, undo,
-            undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
+            undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag,
         )
+        if stop_flag[0]:
+            break  # Discard interrupted iteration.
         elapsed = perf_counter() - t0
         snapshot = get_stats(stats, depth, elapsed)
         result.update(
@@ -384,6 +405,8 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True):
                 f"nodes {nodes:>10,d}  nps {int(nodes / elapsed):>10,d}  "
                 f"tt_hits {snapshot.tt_hits:,}"
             )
+        if on_depth is not None:
+            on_depth(result.copy())
         if mv == 0 or abs(score) >= MATE_SCORE - MAX_PLY:
             break
     return result

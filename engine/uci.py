@@ -1,0 +1,244 @@
+"""UCI adapter for the current Numba NNUE engine.
+
+Run: python -m engine.uci
+Only UCI messages are written to stdout. Diagnostics go to stderr.
+"""
+from __future__ import annotations
+
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+
+from .board import START_FEN, SIDE, board_to_fen, load_fen
+from .constants import WHITE
+from .make_move import make_move, unmake_move
+from .movegen import generate_moves
+from .search import MAX_PLY, MATE_SCORE, move_to_uci, search
+
+
+ENGINE_NAME = "PyChess NNUE v1"
+AUTHOR = "PyChess"
+MAX_MOVES = 256
+
+
+def send(message):
+    print(message, flush=True)
+
+
+def apply_uci_moves(fen: str, tokens: list[str]) -> str:
+    """Apply and validate moves including castles, EP and promotions."""
+    pieces, occupancy, state = load_fen(fen)
+    moves = np.empty(MAX_MOVES, dtype=np.uint16)
+    undo = np.empty((1, 6), dtype=np.int32)
+    for uci in tokens:
+        count = int(generate_moves(pieces, occupancy, state, moves))
+        found = False
+        for i in range(count):
+            move = moves[i]
+            if move_to_uci(move) != uci:
+                continue
+            legal = bool(make_move(pieces, occupancy, state, move, undo, 0))
+            if legal:
+                found = True
+                break
+            unmake_move(pieces, occupancy, state, move, undo, 0)
+        if not found:
+            raise ValueError(f"Illegal UCI move: {uci}")
+    return board_to_fen(pieces, occupancy, state)
+
+
+def first_legal_move(fen: str) -> str:
+    """Used only if an interrupted search completes no iteration."""
+    pieces, occupancy, state = load_fen(fen)
+    moves = np.empty(MAX_MOVES, dtype=np.uint16)
+    undo = np.empty((1, 6), dtype=np.int32)
+    count = int(generate_moves(pieces, occupancy, state, moves))
+    for i in range(count):
+        move = moves[i]
+        legal = bool(make_move(pieces, occupancy, state, move, undo, 0))
+        unmake_move(pieces, occupancy, state, move, undo, 0)
+        if legal:
+            return move_to_uci(move)
+    return "0000"
+
+
+def parse_position(command: str) -> str:
+    tokens = command.split()[1:]
+    if not tokens:
+        raise ValueError("position requires startpos or fen")
+    if tokens[0] == "startpos":
+        fen = START_FEN
+        rest = tokens[1:]
+    elif tokens[0] == "fen":
+        if len(tokens) < 7:
+            raise ValueError("position fen requires six FEN fields")
+        fen = " ".join(tokens[1:7])
+        rest = tokens[7:]
+    else:
+        raise ValueError("position requires startpos or fen")
+    if not rest:
+        load_fen(fen)
+        return fen
+    if rest[0] != "moves":
+        raise ValueError("Expected moves after position")
+    return apply_uci_moves(fen, rest[1:])
+
+
+def parse_go(command: str, fen: str):
+    """Return depth limit and soft wall-clock budget in seconds."""
+    tokens = command.split()[1:]
+    params = {}
+    for i, token in enumerate(tokens[:-1]):
+        if token in ("depth", "movetime", "wtime", "btime", "winc", "binc", "movestogo", "nodes"):
+            try:
+                params[token] = int(tokens[i + 1])
+            except ValueError:
+                continue
+    depth = max(1, min(params.get("depth", MAX_PLY - 3), MAX_PLY - 3))
+    if "movetime" in params:
+        return depth, max(.001, params["movetime"] / 1000)
+    if "infinite" in tokens:
+        return depth, None
+    side = int(load_fen(fen)[2][SIDE])
+    remaining = params.get("wtime" if side == WHITE else "btime")
+    increment = params.get("winc" if side == WHITE else "binc", 0)
+    if remaining is None:
+        return (depth if "depth" in params else 6), None
+    moves_to_go = max(1, params.get("movestogo", 30))
+    # Conservative initial time management. Must leave reserve for the rest of the game.
+    allowance = remaining / moves_to_go + increment * 0.7
+    allowance = min(allowance, max(1, remaining - 100))
+    return depth, max(.001, allowance / 1000)
+
+
+class UCIEngine:
+    def __init__(self):
+        self.fen = START_FEN
+        self.net = str(Path(__file__).resolve().parents[1] / "nets" / "nnue_128_v1.bin")
+        self.hash_mb = 32
+        self.stop_flag = None
+        self.thread = None
+        self.timer = None
+        self.lock = threading.Lock()
+        self.search_id = 0
+        self.warmed_up = False
+
+    def stop(self, join=False):
+        if self.stop_flag is not None:
+            self.stop_flag[0] = 1
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+        if join and self.thread is not None:
+            self.thread.join()
+
+    def start(self, command):
+        self.stop(join=True)
+        self.search_id += 1
+        ident = self.search_id
+        fen = self.fen
+        depth, limit = parse_go(command, fen)
+        flag = np.zeros(1, dtype=np.int32)
+        self.stop_flag = flag
+
+        def run():
+            best = None
+            def report(result):
+                nonlocal best
+                best = result["bestmove"]
+                st = result["stats"]
+                score = int(result["score"])
+                # TT mate scores have the usual mate distance convention.
+                if abs(score) >= MATE_SCORE - MAX_PLY:
+                    mate_plies = MATE_SCORE - abs(score)
+                    mate_moves = (mate_plies + 1) // 2
+                    score_text = f"mate {mate_moves if score > 0 else -mate_moves}"
+                else:
+                    score_text = f"cp {score}"
+                send(f"info depth {result['depth']} score {score_text} "
+                     f"nodes {st.total_nodes} time {int(st.elapsed * 1000)} "
+                     f"nps {st.nps}")
+
+            try:
+                search(fen=fen, net_path=self.net, max_depth=depth,
+                       tt_mb=self.hash_mb, verbose=False,
+                       stop_flag=flag, on_depth=report)
+                if best is None:
+                    best = first_legal_move(fen)
+                send(f"bestmove {best}")
+            except Exception as exc:
+                print(f"UCI search error: {exc}", file=sys.stderr, flush=True)
+                send(f"bestmove {best or first_legal_move(fen)}")
+            finally:
+                if self.timer is not None and ident == self.search_id:
+                    self.timer.cancel()
+
+        # A search runs in another thread. The JIT search kernels release the GIL.
+        self.thread = threading.Thread(target=run, daemon=True)
+        if limit is not None:
+            self.timer = threading.Timer(limit, lambda: flag.__setitem__(0, 1))
+            self.timer.daemon = True
+            self.timer.start()
+        self.thread.start()
+
+    def handle(self, command):
+        parts = command.split()
+        if not parts:
+            return True
+        op = parts[0]
+        if op == "uci":
+            send(f"id name {ENGINE_NAME}")
+            send(f"id author {AUTHOR}")
+            send("option name Hash type spin default 32 min 1 max 1024")
+            send("option name NNUEFile type string default nets/nnue_128_v1.bin")
+            send("uciok")
+        elif op == "isready":
+            # Compile JIT functions before Cute Chess starts the chess clock.
+            if not self.warmed_up:
+                search(fen=START_FEN, net_path=self.net, max_depth=1,
+                       tt_mb=1, verbose=False)
+                self.warmed_up = True
+            send("readyok")
+        elif op == "setoption":
+            # UCI options may contain spaces in their values.
+            raw = command[len("setoption"):].strip()
+            if not raw.startswith("name "):
+                return True
+            name_part, _, value = raw[5:].partition(" value ")
+            if name_part == "Hash":
+                self.hash_mb = max(1, min(1024, int(value)))
+            elif name_part == "NNUEFile" and value:
+                path = Path(value)
+                self.net = str(path if path.is_absolute() else Path.cwd() / path)
+                self.warmed_up = False
+        elif op == "ucinewgame":
+            self.stop(join=True)
+            self.fen = START_FEN
+        elif op == "position":
+            self.stop(join=True)
+            self.fen = parse_position(command)
+        elif op == "go":
+            self.start(command)
+        elif op == "stop":
+            self.stop()
+        elif op == "quit":
+            self.stop(join=True)
+            return False
+        return True
+
+
+def main():
+    engine = UCIEngine()
+    for line in sys.stdin:
+        try:
+            if not engine.handle(line.strip()):
+                break
+        except Exception as exc:
+            # UCI stdout must contain only protocol messages.
+            print(f"UCI command error: {exc}", file=sys.stderr, flush=True)
+
+
+if __name__ == "__main__":
+    main()
