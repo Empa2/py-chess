@@ -1,0 +1,119 @@
+"""In-place make/unmake for pseudo-legal moves, Numba-compatible.
+
+undo = np.empty((MAX_PLY, 6), dtype=np.int32)
+Per ply: captured piece index, previous state[0..4].
+
+make_move always updates the board and returns whether own king remains safe.
+The caller MUST unmake the move, even if make_move returned False.
+"""
+import numpy as np
+from numba import njit
+from . import constants as C
+from . import move as M
+from .board import SIDE, CASTLING, EN_PASSANT, HALFMOVE, FULLMOVE
+from .movegen import in_check
+
+@njit(inline='always')
+def _find_piece(pieces, square, side):
+    mask = np.uint64(1) << square
+    for p in range(side*6, side*6+6):
+        if pieces[p] & mask:
+            return p
+    return -1
+
+@njit(inline='always')
+def _remove(pieces, occ, piece, square):
+    mask = np.uint64(1) << square
+    pieces[piece] &= ~mask
+    occ[piece // 6] &= ~mask
+    occ[C.BOTH] &= ~mask
+
+@njit(inline='always')
+def _add(pieces, occ, piece, square):
+    mask = np.uint64(1) << square
+    pieces[piece] |= mask
+    occ[piece // 6] |= mask
+    occ[C.BOTH] |= mask
+
+@njit
+def make_move(pieces, occupancy, state, move, undo, ply):
+    """Apply pseudo-legal move; return True if king safe. Always unmake after probing."""
+    side = state[SIDE]
+    enemy_side = 1-side
+    fr, to, flag = M.move_source(move), M.move_target(move), M.move_flag(move)
+    piece = _find_piece(pieces, fr, side)
+    if piece < 0:
+        raise ValueError('No moving piece on source square')
+    captured_sq = to
+    if flag == M.EN_PASSANT:
+        captured_sq = to - 8 if side == C.WHITE else to + 8
+    captured = _find_piece(pieces, captured_sq, enemy_side)
+    if flag == M.EN_PASSANT and captured != (C.BP if side == C.WHITE else C.WP):
+        raise ValueError('Invalid en passant: no opponent pawn')
+    if captured == (C.BK if side == C.WHITE else C.WK):
+        raise ValueError('Cannot capture opponent king')
+    undo[ply, 0] = captured
+    for i in range(5):
+        undo[ply, i+1] = state[i]
+
+    _remove(pieces, occupancy, piece, fr)
+    if captured >= 0:
+        _remove(pieces, occupancy, captured, captured_sq)
+    if flag == M.KING_CASTLE or flag == M.QUEEN_CASTLE:
+        rook = C.WR if side == C.WHITE else C.BR
+        rf = (7 if side == C.WHITE else 63) if flag == M.KING_CASTLE else (0 if side == C.WHITE else 56)
+        rt = (5 if side == C.WHITE else 61) if flag == M.KING_CASTLE else (3 if side == C.WHITE else 59)
+        _remove(pieces, occupancy, rook, rf)
+        _add(pieces, occupancy, rook, rt)
+    promotion = M.promotion_piece(move)
+    # Promotion IDs: N=1, B=2, R=3, Q=4; piece index within side starts at Pawn=0.
+    placed = side*6 + promotion if promotion else piece
+    _add(pieces, occupancy, placed, to)
+
+    rights = state[CASTLING]
+    if piece == C.WK: rights &= ~3
+    if piece == C.BK: rights &= ~12
+    if piece == C.WR:
+        if fr == 0: rights &= ~2
+        if fr == 7: rights &= ~1
+    if piece == C.BR:
+        if fr == 56: rights &= ~8
+        if fr == 63: rights &= ~4
+    if captured == C.WR:
+        if captured_sq == 0: rights &= ~2
+        if captured_sq == 7: rights &= ~1
+    if captured == C.BR:
+        if captured_sq == 56: rights &= ~8
+        if captured_sq == 63: rights &= ~4
+    state[CASTLING] = rights
+    state[EN_PASSANT] = (fr + to)//2 if flag == M.DOUBLE_PUSH else -1
+    state[HALFMOVE] = 0 if (piece % 6 == 0 or captured >= 0) else state[HALFMOVE]+1
+    if side == C.BLACK:
+        state[FULLMOVE] += 1
+    state[SIDE] = enemy_side
+    return not in_check(side, pieces, occupancy[C.BOTH])
+
+@njit
+def unmake_move(pieces, occupancy, state, move, undo, ply):
+    """Restore exact prior position for corresponding make_move call."""
+    side = undo[ply, 1]
+    fr, to, flag = M.move_source(move), M.move_target(move), M.move_flag(move)
+    promotion = M.promotion_piece(move)
+    placed = (side * 6 + promotion) if promotion else _find_piece(pieces, to, side)
+    _remove(pieces, occupancy, placed, to)
+    original_piece = side*6 if promotion else placed
+    _add(pieces, occupancy, original_piece, fr)
+    if flag == M.KING_CASTLE or flag == M.QUEEN_CASTLE:
+        rook = C.WR if side == C.WHITE else C.BR
+        rf = (7 if side == C.WHITE else 63) if flag == M.KING_CASTLE else (0 if side == C.WHITE else 56)
+        rt = (5 if side == C.WHITE else 61) if flag == M.KING_CASTLE else (3 if side == C.WHITE else 59)
+        _remove(pieces, occupancy, rook, rt)
+        _add(pieces, occupancy, rook, rf)
+    captured = undo[ply, 0]
+    if captured >= 0:
+        captured_sq = to
+        if flag == M.EN_PASSANT:
+            captured_sq = to-8 if side == C.WHITE else to+8
+        _add(pieces, occupancy, captured, captured_sq)
+    for i in range(5):
+        state[i] = undo[ply, i+1]

@@ -1,0 +1,47 @@
+# Python cache & compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Python tooling / test cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Large datasets / archives
+*.pgn.zst
+*.zip
+*.tar.gz
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE / editor
+.vscode/
+.idea/
+
+# Temporary files
+*.tmp
+*.log
+*.bak
+*~
+
+# Chess engine test results
+test_suite/results/compare/*
+test_suite/results/match/*
+
+# Keep aggregated test histories
+!test_suite/results/compare/history.csv
+!test_suite/results/match/history.csv
+
+
+tuning/data/
