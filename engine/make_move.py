@@ -1,7 +1,8 @@
 """In-place make/unmake for pseudo-legal moves, Numba-compatible.
 
-undo = np.empty((MAX_PLY, 6), dtype=np.int32)
-Per ply: captured piece index, previous state[0..4].
+undo = np.empty((MAX_PLY, 7), dtype=np.int32)
+Per ply: captured piece index, previous state[0..4], original moving piece.
+Legacy 6-column buffers remain supported.
 
 make_move always updates the board and returns whether own king remains safe.
 The caller MUST unmake the move, even if make_move returned False.
@@ -35,7 +36,7 @@ def _add(pieces, occ, piece, square):
     occ[piece // 6] |= mask
     occ[C.BOTH] |= mask
 
-@njit
+@njit(cache=True)
 def make_move(pieces, occupancy, state, move, undo, ply):
     """Apply pseudo-legal move; return True if king safe. Always unmake after probing."""
     side = state[SIDE]
@@ -48,11 +49,24 @@ def make_move(pieces, occupancy, state, move, undo, ply):
     if flag == M.EN_PASSANT:
         captured_sq = to - 8 if side == C.WHITE else to + 8
     captured = _find_piece(pieces, captured_sq, enemy_side)
+    return _make_move_known(pieces, occupancy, state, move, undo, ply, piece, captured)
+
+@njit(inline='always')
+def _make_move_known(pieces, occupancy, state, move, undo, ply, piece, captured):
+    """Apply a move whose original moving/captured piece IDs are known."""
+    side = state[SIDE]
+    enemy_side = 1-side
+    fr, to, flag = M.move_source(move), M.move_target(move), M.move_flag(move)
+    captured_sq = to
+    if flag == M.EN_PASSANT:
+        captured_sq = to - 8 if side == C.WHITE else to + 8
     if flag == M.EN_PASSANT and captured != (C.BP if side == C.WHITE else C.WP):
         raise ValueError('Invalid en passant: no opponent pawn')
     if captured == (C.BK if side == C.WHITE else C.WK):
         raise ValueError('Cannot capture opponent king')
     undo[ply, 0] = captured
+    if undo.shape[1] >= 7:
+        undo[ply, 6] = piece
     for i in range(5):
         undo[ply, i+1] = state[i]
 
@@ -93,15 +107,18 @@ def make_move(pieces, occupancy, state, move, undo, ply):
     state[SIDE] = enemy_side
     return not in_check(side, pieces, occupancy[C.BOTH])
 
-@njit
+@njit(cache=True)
 def unmake_move(pieces, occupancy, state, move, undo, ply):
     """Restore exact prior position for corresponding make_move call."""
     side = undo[ply, 1]
     fr, to, flag = M.move_source(move), M.move_target(move), M.move_flag(move)
     promotion = M.promotion_piece(move)
-    placed = (side * 6 + promotion) if promotion else _find_piece(pieces, to, side)
+    if undo.shape[1] >= 7:
+        original_piece = undo[ply, 6]
+    else:
+        original_piece = side * 6 if promotion else _find_piece(pieces, to, side)
+    placed = side * 6 + promotion if promotion else original_piece
     _remove(pieces, occupancy, placed, to)
-    original_piece = side*6 if promotion else placed
     _add(pieces, occupancy, original_piece, fr)
     if flag == M.KING_CASTLE or flag == M.QUEEN_CASTLE:
         rook = C.WR if side == C.WHITE else C.BR

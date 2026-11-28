@@ -5,7 +5,7 @@ availability (adjacent pawn and correct captured pawn). Pinned-EP legality
 is NOT checked; see README before using the key for exact repetition claims.
 
 The hash is stored in a mutable np.uint64[1]. The search's undo_hash is
-np.uint64[MAX_PLY]. Existing make_move/unmake_move are unchanged.
+np.uint64[MAX_PLY]. Hashed make reuses the decoded moving and captured piece IDs.
 """
 import random
 import numpy as np
@@ -15,7 +15,7 @@ from . import constants as C
 from . import move as M
 from .bitboard import lsb
 from .board import SIDE, CASTLING, EN_PASSANT
-from .make_move import make_move, unmake_move, _find_piece
+from .make_move import make_move, unmake_move, _find_piece, _make_move_known
 from .attacks import PAWN_ATTACKS
 
 _rng = random.Random(0xC0FFEE)
@@ -107,7 +107,7 @@ def make_move_hashed(pieces, occupancy, state, move, undo, undo_hash, hash_key, 
     placed = side * 6 + promotion if promotion else piece
     h ^= PIECE_KEYS[placed, to]
 
-    legal = make_move(pieces, occupancy, state, move, undo, ply)
+    legal = _make_move_known(pieces, occupancy, state, move, undo, ply, piece, captured)
     h ^= SIDE_KEY
     h ^= CASTLING_KEYS[state[CASTLING]]
     h ^= _ep_key(pieces, state[SIDE], state[EN_PASSANT])

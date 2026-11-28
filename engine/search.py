@@ -191,9 +191,12 @@ def _advance_nnue(stack, ply, ft, pieces, state, move, undo):
     flag = M.move_flag(move)
     promo = M.promotion_piece(move)
     new_piece = side * 6 + promo if promo else -1
-    mover = side * 6 if promo else get_piece_at(pieces, to)
-    if flag == M.KING_CASTLE or flag == M.QUEEN_CASTLE:
-        mover = side * 6 + 5
+    if undo.shape[1] >= 7:
+        mover = undo[ply, 6]
+    else:
+        mover = side * 6 if promo else get_piece_at(pieces, to)
+        if flag == M.KING_CASTLE or flag == M.QUEEN_CASTLE:
+            mover = side * 6 + 5
     captured = undo[ply, 0]
     captured_sq = to
     if flag == M.EN_PASSANT:
@@ -250,16 +253,22 @@ def _has_legal_move(pieces, occupancy, state, ply, moves, undo,
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
-                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, see_cache, offset, checks):
+                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, see_cache, offset, checks, known_check, known_claimable):
     stats[QNODES] += 1
     if (stats[QNODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
     side = state[SIDE]
-    check = in_check(side, pieces, occupancy[BOTH])
+    # V10.6: Negamax already checked this position at the horizon.
+    # Recursive qsearch children pass -1 and compute fresh information.
+    check = in_check(side, pieces, occupancy[BOTH]) if known_check < 0 else known_check != 0
     if ply >= MAX_PLY - 1:
         stats[EVAL_CALLS] += 1
         return evaluate_accumulators(acc[ply], side, out, out_bias)
-    automatic, claimable = _draw_info(pieces, state, hashes, offset, ply, checks)
+    if known_check < 0:
+        automatic, claimable = _draw_info(pieces, state, hashes, offset, ply, checks)
+    else:
+        # Automatic draws and claimable checkmates were resolved by negamax.
+        automatic, claimable = False, known_claimable
     if automatic:
         if check and not _has_legal_move(pieces, occupancy, state, ply,
                                          moves, undo, undo_hash, hash_key):
@@ -347,7 +356,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                 score = -_quiescence(
                     pieces, occupancy, state, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, see_cache, offset, checks,
+                    hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, see_cache, offset, checks, -1, False,
                 )
                 unmake_move_hashed(
                     pieces, occupancy, state, move,
@@ -399,7 +408,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         return _quiescence(
             pieces, occupancy, state, ply, alpha, beta,
             moves, undo, undo_hash, hash_key, hashes,
-            acc, ft, out, out_bias, stats, stop_flag, killers, history, see_cache, offset, checks,
+            acc, ft, out, out_bias, stats, stop_flag, killers, history, see_cache, offset, checks, int(check), bool(claimable),
         )
 
     # Optional draw claim is a floor at 0, not a forced terminal result.
@@ -794,7 +803,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
 
     # Preallocate all per-ply storage once (Numba-friendly).
     moves = np.empty((MAX_PLY, MAX_MOVES), dtype=np.uint16)
-    undo = np.empty((MAX_PLY, 6), dtype=np.int32)
+    undo = np.empty((MAX_PLY, 7), dtype=np.int32)
     undo_hash = np.empty(MAX_PLY, dtype=np.uint64)
     key = np.array(
         [compute_hash(pieces, state[0], state[1], state[2])],
