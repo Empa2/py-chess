@@ -53,6 +53,13 @@ PIECE_VALUE = np.array([100, 320, 330, 500, 900, 0], dtype=np.int32)
 HISTORY_MAX = 4096  # Prevent unbounded growth; history scores remain below killers.
 ASPIRATION_DELTA = 75  # Initial root window in centipawns (depth >= 2). testa 35, 50 och 75
 
+# Temporary profiling switches (all enabled by default).
+CHECK_MATERIAL = 1
+CHECK_REPETITION = 2
+CHECK_STALEMATE = 4
+ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE
+
+
 
 # -----------------------------------------------------------------------------
 # Move ordering: TT move, captures (MVV-LVA), promotions
@@ -145,11 +152,13 @@ def _advance_nnue(stack, ply, ft, pieces, state, move, undo):
 # Flags are checked before TT because repetition and clocks are path-dependent.
 # -----------------------------------------------------------------------------
 @njit(inline="always")
-def _draw_info(pieces, state, hashes, offset, ply):
-    if is_basic_dead_position(pieces):
+def _draw_info(pieces, state, hashes, offset, ply, checks=ALL_CHECKS):
+    if (checks & CHECK_MATERIAL) and is_basic_dead_position(pieces):
         return 1, 0  # automatic, not claimable
     half = state[HALFMOVE]
-    repetitions = repetition_count(hashes, offset + ply + 1, half)
+    repetitions = 0
+    if checks & CHECK_REPETITION:
+        repetitions = repetition_count(hashes, offset + ply + 1, half)
     automatic = half >= 150 or repetitions >= 5
     claimable = half >= 100 or repetitions >= 3
     return automatic, claimable
@@ -175,7 +184,7 @@ def _has_legal_move(pieces, occupancy, state, ply, moves, undo,
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
-                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, offset):
+                undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, offset, checks):
     stats[QNODES] += 1
     if (stats[QNODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
@@ -184,7 +193,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
     if ply >= MAX_PLY - 1:
         stats[EVAL_CALLS] += 1
         return evaluate_accumulators(acc[ply], side, out, out_bias)
-    automatic, claimable = _draw_info(pieces, state, hashes, offset, ply)
+    automatic, claimable = _draw_info(pieces, state, hashes, offset, ply, checks)
     if automatic:
         if check and not _has_legal_move(pieces, occupancy, state, ply,
                                          moves, undo, undo_hash, hash_key):
@@ -210,8 +219,9 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
         if stand >= beta:
             # A stand-pat cutoff is invalid in stalemate. Verify that at
             # least one fully legal move exists before accepting the cutoff.
-            if _has_legal_move(pieces, occupancy, state, ply,
-                               moves, undo, undo_hash, hash_key):
+            if not (checks & CHECK_STALEMATE) or _has_legal_move(
+                    pieces, occupancy, state, ply,
+                    moves, undo, undo_hash, hash_key):
                 stats[Q_STAND_PAT_CUTOFFS] += 1
                 return stand
             return 0
@@ -225,8 +235,13 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
         # When not checked, search captures/promotions only. For correct
         # stalemate detection, test quiet moves for legality if needed.
         tactical = M.is_capture(move) or M.is_promotion(move)
+        # Captures and promotions have strictly positive ordering scores,
+        # while quiet moves score zero in quiescence (use_killers=False).
+        # Therefore, once we reach a quiet move, all tactical moves have
+        # already been processed. If a legal move is known, this cannot
+        # be stalemate: no need to sort/probe the remaining quiet moves.
         if not check and not tactical and legal_any:
-            continue
+            break
         legal = make_move_hashed(
             pieces, occupancy, state, move,
             undo, undo_hash, hash_key, ply,
@@ -239,7 +254,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                 score = -_quiescence(
                     pieces, occupancy, state, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, offset,
+                    hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag, killers, history, offset, checks,
                 )
                 unmake_move_hashed(
                     pieces, occupancy, state, move,
@@ -270,7 +285,7 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
 @njit(nogil=True)
 def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
              moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
-             out_bias, tt, stats, stop_flag, killers, history, offset):
+             out_bias, tt, stats, stop_flag, killers, history, offset, checks):
     stats[NODES] += 1
     if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
@@ -278,7 +293,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         stats[EVAL_CALLS] += 1
         return evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
     check = in_check(state[SIDE], pieces, occupancy[BOTH])
-    automatic, claimable = _draw_info(pieces, state, hashes, offset, ply)
+    automatic, claimable = _draw_info(pieces, state, hashes, offset, ply, checks)
     if automatic:
         if check and not _has_legal_move(pieces, occupancy, state, ply,
                                          moves, undo, undo_hash, hash_key):
@@ -291,7 +306,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         return _quiescence(
             pieces, occupancy, state, ply, alpha, beta,
             moves, undo, undo_hash, hash_key, hashes,
-            acc, ft, out, out_bias, stats, stop_flag, killers, history, offset,
+            acc, ft, out, out_bias, stats, stop_flag, killers, history, offset, checks,
         )
 
     # Optional draw claim is a floor at 0, not a forced terminal result.
@@ -335,7 +350,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks,
                 )
             else:
                 # PVS: test later moves with a null window first.
@@ -343,7 +358,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -alpha - 1, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks,
                 )
                 # A move improving alpha but not failing high needs an exact re-search.
                 if not stop_flag[0] and alpha < score < beta:
@@ -351,7 +366,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     score = -_negamax(
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -beta, -alpha, moves, undo, undo_hash,
-                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset,
+                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks,
                     )
             if score > best:
                 best, best_move = score, int(move)
@@ -405,8 +420,8 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
-          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset):
-    automatic, claimable = _draw_info(pieces, state, hashes, offset, 0)
+          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks):
+    automatic, claimable = _draw_info(pieces, state, hashes, offset, 0, checks)
     if automatic:
         if in_check(state[SIDE], pieces, occupancy[BOTH]) and not _has_legal_move(
                 pieces, occupancy, state, 0, moves, undo, undo_hash, hash_key):
@@ -429,17 +444,17 @@ def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
             if legal_count == 1:
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -beta, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks)
             else:
                 stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -alpha - 1, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks)
                 if not stop_flag[0] and alpha < score < beta:
                     stats[PVS_RESEARCHES] += 1
                     score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                       -beta, -alpha, moves, undo, undo_hash,
-                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset)
+                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, offset, checks)
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
@@ -478,8 +493,12 @@ def move_to_uci(move):
 # Public interface: iterative deepening and reporting
 # -----------------------------------------------------------------------------
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
-           stop_flag=None, on_depth=None, position_history=None):
+           stop_flag=None, on_depth=None, position_history=None,
+           check_material=True, check_repetition=True, check_stalemate=True):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
+    checks = ((CHECK_MATERIAL if check_material else 0)
+              | (CHECK_REPETITION if check_repetition else 0)
+              | (CHECK_STALEMATE if check_stalemate else 0))
     # UCI passes a shared int32[1] stop flag; default is never stopped.
     if stop_flag is None:
         stop_flag = np.zeros(1, dtype=np.int32)
@@ -555,7 +574,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             mv, score = _root(
                 pieces, occupancy, state, depth, alpha, beta, moves, undo,
                 undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
-                stop_flag, killers, history, offset,
+                stop_flag, killers, history, offset, checks,
             )
             if stop_flag[0]:
                 break
@@ -605,5 +624,11 @@ if __name__ == "__main__":
     parser.add_argument("--depth", type=int, default=4)
     parser.add_argument("--net", default=None)
     parser.add_argument("--tt-mb", type=float, default=32)
+    parser.add_argument("--no-material", action="store_true", help="PROFILE ONLY: skip dead-position detection")
+    parser.add_argument("--no-repetition", action="store_true", help="PROFILE ONLY: skip repetition detection")
+    parser.add_argument("--no-stalemate", action="store_true", help="PROFILE ONLY: skip quiescence stand-pat stalemate guard")
     args = parser.parse_args()
-    print(search(args.fen, args.net, args.depth, args.tt_mb))
+    print(search(args.fen, args.net, args.depth, args.tt_mb,
+                 check_material=not args.no_material,
+                 check_repetition=not args.no_repetition,
+                 check_stalemate=not args.no_stalemate))
