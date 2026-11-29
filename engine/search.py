@@ -1148,7 +1148,7 @@ N_PUSH = 11
 N_EXIT = 12
 # Scores, encoded moves, flags, ply/depth and board-state fields fit int32.
 # Zobrist keys remain in the separate uint64 nkeys array.
-N_FRAME_SIZE = 25
+N_FRAME_SIZE = 27
 N_MAX_FRAMES = 2 * MAX_PLY + 2
 
 @njit(nogil=True, cache=True)
@@ -1628,27 +1628,24 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
             nstack[frame, 7] = claimable
             nstack[frame, 8] = alpha_orig
             nstack[frame, 9] = tt_move
-            nstack[frame, 24] = resume
-            if resume == N_AFTER_NULL or resume == N_AFTER_VERIFY:
-                # N_SETUP initializes the move-loop fields after NMP.
-                nstack[frame, 10] = static_eval_known
-                nstack[frame, 11] = static_eval
-                if resume == N_AFTER_NULL:
-                    nstack[frame, 22] = old_side
-                    nstack[frame, 23] = old_ep
-                    nkeys[frame] = old_key
-            else:
-                # Ordinary move continuations never return to N_SETUP.
-                nstack[frame, 12] = fp_node
-                nstack[frame, 13] = fp_pruned_any
-                nstack[frame, 14] = count
-                nstack[frame, 15] = legal_count
-                nstack[frame, 16] = quiet_count
-                nstack[frame, 17] = best
-                nstack[frame, 18] = best_move
-                nstack[frame, 19] = i
-                nstack[frame, 20] = move
-                nstack[frame, 21] = quiet
+            nstack[frame, 10] = static_eval_known
+            nstack[frame, 11] = static_eval
+            nstack[frame, 12] = fp_node
+            nstack[frame, 13] = fp_pruned_any
+            nstack[frame, 14] = count
+            nstack[frame, 15] = legal_count
+            nstack[frame, 16] = quiet_count
+            nstack[frame, 17] = best
+            nstack[frame, 18] = best_move
+            nstack[frame, 19] = lmr_enabled
+            nstack[frame, 20] = i
+            nstack[frame, 21] = move
+            nstack[frame, 22] = quiet
+            nstack[frame, 23] = legal
+            nstack[frame, 24] = old_side
+            nstack[frame, 25] = old_ep
+            nstack[frame, 26] = resume
+            nkeys[frame] = old_key
             frame += 1
             depth, ply = child_depth, child_ply
             alpha, beta = child_alpha, child_beta
@@ -1669,27 +1666,24 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
             claimable = nstack[frame, 7]
             alpha_orig = nstack[frame, 8]
             tt_move = nstack[frame, 9]
-            phase = nstack[frame, 24]
-            if phase == N_AFTER_NULL or phase == N_AFTER_VERIFY:
-                static_eval_known = nstack[frame, 10]
-                static_eval = nstack[frame, 11]
-                if phase == N_AFTER_NULL:
-                    old_side = nstack[frame, 22]
-                    old_ep = nstack[frame, 23]
-                    old_key = nkeys[frame]
-            else:
-                fp_node = nstack[frame, 12]
-                fp_pruned_any = nstack[frame, 13]
-                count = nstack[frame, 14]
-                legal_count = nstack[frame, 15]
-                quiet_count = nstack[frame, 16]
-                best = nstack[frame, 17]
-                best_move = nstack[frame, 18]
-                i = nstack[frame, 19]
-                move = nstack[frame, 20]
-                quiet = nstack[frame, 21]
-                legal = True
-                lmr_enabled = (checks & CHECK_LMR) != 0 and depth >= LMR_MIN_DEPTH
+            static_eval_known = nstack[frame, 10]
+            static_eval = nstack[frame, 11]
+            fp_node = nstack[frame, 12]
+            fp_pruned_any = nstack[frame, 13]
+            count = nstack[frame, 14]
+            legal_count = nstack[frame, 15]
+            quiet_count = nstack[frame, 16]
+            best = nstack[frame, 17]
+            best_move = nstack[frame, 18]
+            lmr_enabled = nstack[frame, 19]
+            i = nstack[frame, 20]
+            move = nstack[frame, 21]
+            quiet = nstack[frame, 22]
+            legal = nstack[frame, 23]
+            old_side = nstack[frame, 24]
+            old_ep = nstack[frame, 25]
+            old_key = nkeys[frame]
+            phase = nstack[frame, 26]
             continue
 
 
