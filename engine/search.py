@@ -1148,7 +1148,7 @@ N_PUSH = 11
 N_EXIT = 12
 # Scores, encoded moves, flags, ply/depth and board-state fields fit int32.
 # Zobrist keys remain in the separate uint64 nkeys array.
-N_FRAME_SIZE = 27
+N_FRAME_SIZE = 25
 N_MAX_FRAMES = 2 * MAX_PLY + 2
 
 @njit(nogil=True, cache=True)
@@ -1637,14 +1637,12 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
             nstack[frame, 16] = quiet_count
             nstack[frame, 17] = best
             nstack[frame, 18] = best_move
-            nstack[frame, 19] = lmr_enabled
-            nstack[frame, 20] = i
-            nstack[frame, 21] = move
-            nstack[frame, 22] = quiet
-            nstack[frame, 23] = legal
-            nstack[frame, 24] = old_side
-            nstack[frame, 25] = old_ep
-            nstack[frame, 26] = resume
+            nstack[frame, 19] = i
+            nstack[frame, 20] = move
+            nstack[frame, 21] = quiet
+            nstack[frame, 22] = old_side
+            nstack[frame, 23] = old_ep
+            nstack[frame, 24] = resume
             nkeys[frame] = old_key
             frame += 1
             depth, ply = child_depth, child_ply
@@ -1675,15 +1673,18 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
             quiet_count = nstack[frame, 16]
             best = nstack[frame, 17]
             best_move = nstack[frame, 18]
-            lmr_enabled = nstack[frame, 19]
-            i = nstack[frame, 20]
-            move = nstack[frame, 21]
-            quiet = nstack[frame, 22]
-            legal = nstack[frame, 23]
-            old_side = nstack[frame, 24]
-            old_ep = nstack[frame, 25]
+            # Node-invariant eligibility: depth and checks have been restored.
+            lmr_enabled = (checks & CHECK_LMR) != 0 and depth >= LMR_MIN_DEPTH
+            i = nstack[frame, 19]
+            move = nstack[frame, 20]
+            quiet = nstack[frame, 21]
+            # Ordinary move continuations only push after a legal move.
+            # Null/verification continuations never consume this value.
+            legal = True
+            old_side = nstack[frame, 22]
+            old_ep = nstack[frame, 23]
             old_key = nkeys[frame]
-            phase = nstack[frame, 26]
+            phase = nstack[frame, 24]
             continue
 
 
