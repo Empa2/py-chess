@@ -1,42 +1,107 @@
-"""Compact 16-bit move encoding: from(6) | to(6) | flag(4)."""
+
 from numba import njit
 
-QUIET, DOUBLE_PUSH, KING_CASTLE, QUEEN_CASTLE = 0, 1, 2, 3
-CAPTURE, EN_PASSANT = 4, 5
-PROMO_N, PROMO_B, PROMO_R, PROMO_Q = 8, 9, 10, 11
-PROMO_N_CAPTURE, PROMO_B_CAPTURE, PROMO_R_CAPTURE, PROMO_Q_CAPTURE = 12, 13, 14, 15
 
-@njit(inline='always')
+# ============================================================
+# MOVE FLAGS (4 bits)
+# ============================================================
+
+QUIET = 0
+DOUBLE_PUSH = 1
+KING_CASTLE = 2
+QUEEN_CASTLE = 3
+CAPTURE = 4
+EN_PASSANT = 5
+
+# Promotions without capture
+PROMO_N = 8
+PROMO_B = 9
+PROMO_R = 10
+PROMO_Q = 11
+
+# Promotions with capture
+PROMO_N_CAPTURE = 12
+PROMO_B_CAPTURE = 13
+PROMO_R_CAPTURE = 14
+PROMO_Q_CAPTURE = 15
+
+
+# ============================================================
+# MOVE ENCODING (16 bits)
+#
+# bits:
+#  0 -  5   source
+#  6 - 11   target
+# 12 - 15   flag
+# ============================================================
+
+@njit(inline="always")
 def encode_move(source, target, flag=QUIET):
-    return source | (target << 6) | (flag << 12)
+    return (
+        source
+        | (target << 6)
+        | (flag << 12)
+    )
 
-@njit(inline='always')
+
+@njit(inline="always")
 def move_source(move):
-    return move & 63
+    return move & 0x3F
 
-@njit(inline='always')
+
+@njit(inline="always")
 def move_target(move):
-    return (move >> 6) & 63
+    return (move >> 6) & 0x3F
 
-@njit(inline='always')
+
+@njit(inline="always")
 def move_flag(move):
-    return (move >> 12) & 15
+    return (move >> 12) & 0xF
 
-@njit(inline='always')
+
+# ============================================================
+# MOVE PROPERTIES
+# ============================================================
+
+@njit(inline="always")
 def is_capture(move):
-    f = move_flag(move)
-    return f == CAPTURE or f == EN_PASSANT or f >= PROMO_N_CAPTURE
+    flag = move_flag(move)
 
-@njit(inline='always')
+    return (
+        flag == CAPTURE
+        or flag == EN_PASSANT
+        or flag >= PROMO_N_CAPTURE
+    )
+
+
+@njit(inline="always")
 def is_promotion(move):
     return move_flag(move) >= PROMO_N
 
-@njit(inline='always')
-def promotion_piece(move):
-    f = move_flag(move)
-    return 0 if f < 8 else (f & 3) + 1  # N=1, B=2, R=3, Q=4
 
-@njit(inline='always')
+@njit(inline="always")
+def promotion_piece(move):
+    """
+    Returns:
+        0 = no promotion
+        1 = knight
+        2 = bishop
+        3 = rook
+        4 = queen
+    """
+    flag = move_flag(move)
+
+    if flag < PROMO_N:
+        return 0
+
+    return (flag & 3) + 1
+
+
+@njit(inline="always")
 def is_castling(move):
-    f = move_flag(move)
-    return f == KING_CASTLE or f == QUEEN_CASTLE
+    flag = move_flag(move)
+
+    return (
+        flag == KING_CASTLE
+        or flag == QUEEN_CASTLE
+    )
