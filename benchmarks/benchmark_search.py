@@ -18,6 +18,7 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from statistics import median
 import sys
+import re
 
 from engine.board import START_FEN, load_fen
 from engine.search import search, SEE_PRUNING_MARGIN, RFP_MARGIN, RFP_MAX_DEPTH, FUTILITY_MARGIN, FUTILITY_MAX_DEPTH
@@ -256,7 +257,7 @@ def run_benchmark(
     return rows
 
 
-def print_summary(rows):
+def print_summary(rows, name=None):
     """Print an aggregate summary using one run per position."""
 
     positions = sorted(set(r["position"] for r in rows))
@@ -340,7 +341,7 @@ def print_summary(rows):
     )
 
     print("\n" + "=" * 55)
-    print("SEARCH BENCHMARK SUMMARY")
+    print("SEARCH BENCHMARK SUMMARY" + (f" - {name}" if name else ""))
     print("=" * 55)
 
     print(f"Positions:             {len(positions)}")
@@ -475,15 +476,27 @@ def main():
     ap.add_argument("--rfp-max-depth", type=int, default=RFP_MAX_DEPTH)
     ap.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     ap.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
-    ap.add_argument("--static-lmr", action="store_true", help="Original V8 fixed 1-ply LMR baseline")
+    ap.add_argument("--static-lmr", action="store_true", help="Use fixed 1-ply LMR instead of dynamic LMR")
 
+    ap.add_argument("--name", help="Display name and default CSV filename stem")
     ap.add_argument(
-        "--csv",
-        type=Path,
-        default=ROOT / "benchmarks" / "results.csv",
+        "--csv", type=Path, default=None,
+        help="Explicit output path (overrides filename generated from --name)",
     )
 
     args = ap.parse_args()
+
+    if args.name is not None and not args.name.strip():
+        ap.error("--name must not be empty")
+    if args.csv is None:
+        if args.name is None:
+            args.csv = ROOT / "benchmarks" / "results.csv"
+        else:
+            stem = re.sub(r"[^A-Za-z0-9._-]+", "_", args.name).strip("._-")
+            if not stem:
+                ap.error("--name needs a usable filename, or specify --csv")
+            args.csv = ROOT / "benchmarks" / "results" / f"{stem}_d{args.depth}.csv"
+    name = args.name or args.csv.stem
 
     if args.depth < 1 or args.repeats < 1 or args.tt_mb <= 0:
         ap.error("depth, repeats and tt-mb must be positive")
@@ -498,6 +511,11 @@ def main():
     print(f"Futility: {'off' if args.no_futility else args.futility_margin}, max depth {args.futility_max_depth}")
     print(f"RFP: {'off' if args.no_rfp else str(args.rfp_margin) + ' cp/ply'}, max depth {args.rfp_max_depth}")
     positions = load_positions(args.positions)
+    print(f"Benchmark: {name}")
+    print(f"LMR: {'off' if args.no_lmr else 'static' if args.static_lmr else 'dynamic'}")
+    print(f"Output: {args.csv}")
+    if args.csv.exists():
+        print(f"WARNING: overwriting existing CSV: {args.csv}", file=sys.stderr)
 
     print(
         f"Positions: {len(positions)} | "
@@ -536,7 +554,7 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
 
-    print_summary(rows)
+    print_summary(rows, name)
     print(f"\nSaved: {args.csv}")
 
 
