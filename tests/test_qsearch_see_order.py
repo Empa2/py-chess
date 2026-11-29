@@ -29,7 +29,8 @@ def test_see_order(fen):
         expected[i],expected[best] = expected[best],expected[i]
     pick_all(p,s,moves,scores,n)
     assert list(moves[0,:n]) == expected
-    assert all(scores[0,j] == values[int(moves[0,j])] for j in range(n))
+    if n != 1:
+        assert all(scores[0,j] == values[int(moves[0,j])] for j in range(n))
     assert all(np.array_equal(a,b) for a,b in zip((p,o,s),original))
     assert np.all(scores[1] == -777777)
 

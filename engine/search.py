@@ -16,7 +16,7 @@ from .constants import WHITE, BOTH
 from .bitboard import pop_count
 from .see import see
 from . import move as M
-from .movegen import generate_tactical_moves, generate_moves, in_check, has_legal_noncastle_move
+from .movegen import generate_tactical_compact, generate_tactical_moves, generate_moves, in_check, has_legal_noncastle_move
 from .make_move import make_move, unmake_move
 from .zobrist import compute_hash, make_move_hashed, unmake_move_hashed
 from .nnue import HIDDEN, load_nnue, refresh_accumulators, evaluate_accumulators
@@ -206,8 +206,11 @@ def _next_tactical(moves, slots, ply, first, count, pieces, state, killers, hist
 @njit(inline="always")
 def _next_tactical_see(moves, scores, ply, first, count, pieces, state):
     """Order all tactical moves by SEE; never discard negative scores."""
+    if count == 1:
+        # No ordering decision; score is intentionally not computed.
+        return moves[ply, first]
     if first == 0:
-        # Reuse the generator's virtual-slot buffer for cached SEE scores.
+        # Cache SEE scores once per node.
         for j in range(count):
             scores[ply, j] = see(pieces, state, moves[ply, j])
     best = first
@@ -356,8 +359,8 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
     if check:
         count = generate_moves(pieces, occupancy, state, moves[ply])
     else:
-        # V12.1: generator writes virtual slots; SEE picker overwrites them.
-        count = generate_tactical_moves(pieces, occupancy, state, moves[ply], see_cache[ply])
+        # V12.2: no virtual indices needed for SEE ordering.
+        count = generate_tactical_compact(pieces, occupancy, state, moves[ply])
     legal_any = False
     for i in range(count):
         if check:

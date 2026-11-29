@@ -169,6 +169,94 @@ def generate_tactical_moves(pieces, occupancy, state, moves, slots):
 
 
 @njit(inline='always')
+def _compact_tactical_pawns(pawns, side, enemy, occupied, ep, moves):
+    n = 0
+    # V10.9: compute eligible source squares in parallel. Emit in the
+    # original per-pawn order to preserve selection-sort tie breaking.
+    empty = ~occupied
+    ep_mask = np.uint64(0)
+    if 0 <= ep < 64:
+        ep_mask = np.uint64(1) << np.uint64(ep)
+    capture_targets = enemy | ep_mask
+    if side == C.WHITE:
+        up = 8
+        promo_rank = 7
+        single = pawns & (empty >> np.uint64(8))
+        left = pawns & C.NOT_A & (capture_targets >> np.uint64(7))
+        right = pawns & C.NOT_H & (capture_targets >> np.uint64(9))
+    else:
+        up = -8
+        promo_rank = 0
+        single = pawns & (empty << np.uint64(8))
+        left = pawns & C.NOT_A & (capture_targets << np.uint64(9))
+        right = pawns & C.NOT_H & (capture_targets << np.uint64(7))
+    single &= C.RANK_7 if side == C.WHITE else C.RANK_2
+    active = single | left | right
+    while active != 0:
+        fr = _lsb(active)
+        bit = np.uint64(1) << np.uint64(fr)
+        active &= active - np.uint64(1)
+        to = fr + up
+        if single & bit:
+            n = _add_promotions(moves, n, fr, to, False)
+        if left & bit:
+            target = to - 1
+            if enemy & (np.uint64(1) << np.uint64(target)):
+                if (target >> 3) == promo_rank:
+                    n = _add_promotions(moves, n, fr, target, True)
+                else:
+                    n = _put(moves, n, fr, target, M.CAPTURE)
+            else:
+                n = _put(moves, n, fr, target, M.EN_PASSANT)
+        if right & bit:
+            target = to + 1
+            if enemy & (np.uint64(1) << np.uint64(target)):
+                if (target >> 3) == promo_rank:
+                    n = _add_promotions(moves, n, fr, target, True)
+                else:
+                    n = _put(moves, n, fr, target, M.CAPTURE)
+            else:
+                n = _put(moves, n, fr, target, M.EN_PASSANT)
+    return n
+
+@njit(cache=True)
+def generate_tactical_compact(pieces, occupancy, state, moves):
+    """Tactical moves in original generation order, without virtual indices."""
+    side = state[SIDE]
+    occupied = occupancy[C.BOTH]
+    enemy_king = pieces[C.BK if side == C.WHITE else C.WK]
+    enemy = occupancy[1-side] & ~enemy_king
+    offset = side * 6
+    ep = state[EN_PASSANT]
+    if ep != -1:
+        captured_sq = ep - 8 if side == C.WHITE else ep + 8
+        if not (pieces[(1-side)*6] & (np.uint64(1) << captured_sq)):
+            ep = -1
+    n = _compact_tactical_pawns(pieces[offset], side, enemy, occupied, ep, moves)
+    for kind in range(1, 6):
+        bb = pieces[offset+kind]
+        while bb:
+            fr = _lsb(bb)
+            bb &= bb - np.uint64(1)
+            if kind == 1:
+                targets = KNIGHT_ATTACKS[fr]
+            elif kind == 2:
+                targets = bishop_attacks(fr, occupied)
+            elif kind == 3:
+                targets = rook_attacks(fr, occupied)
+            elif kind == 4:
+                targets = queen_attacks(fr, occupied)
+            else:
+                targets = KING_ATTACKS[fr]
+            captures = targets & enemy
+            while captures:
+                to = _lsb(captures)
+                captures &= captures - np.uint64(1)
+                n = _put(moves, n, fr, to, M.CAPTURE)
+    return n
+
+
+@njit(inline='always')
 def _pawns(pawns, side, enemy, occupied, ep, moves, n):
     # V10.9: compute eligible source squares in parallel. Emit in the
     # original per-pawn order to preserve selection-sort tie breaking.
