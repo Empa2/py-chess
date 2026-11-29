@@ -664,7 +664,12 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
             and not claimable and 1 <= depth <= (futility_config & 3)
             and beta - alpha == 1 and alpha >= 0 and state[HALFMOVE] < 99 - depth
             and -MATE_SCORE + MAX_PLY < alpha <= beta < MATE_SCORE - MAX_PLY
-            and _rfp_material_ok(pieces, occupancy)):
+            # FP's guards imply all of RFP's guards except its enable bit
+            # and max depth. If RFP ran, static_eval_known is exactly its
+            # material verdict (NMP does not set this flag). The board is
+            # restored after NMP. Otherwise compute the material guard here.
+            and (static_eval_known if ((checks & CHECK_RFP) and depth <= rfp_max_depth)
+                 else _rfp_material_ok(pieces, occupancy))):
         stats[FP_ATTEMPTS] += 1
         if not static_eval_known:
             static_eval = evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
