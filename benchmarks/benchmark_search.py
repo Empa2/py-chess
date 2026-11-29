@@ -20,7 +20,7 @@ from statistics import median
 import sys
 
 from engine.board import START_FEN, load_fen
-from engine.search import search, SEE_PRUNING_MARGIN
+from engine.search import search, SEE_PRUNING_MARGIN, RFP_MARGIN, RFP_MAX_DEPTH
 from engine.search_stats import SearchStats
 
 
@@ -163,6 +163,9 @@ def run_benchmark(
     dynamic_lmr: bool = True,
     use_see_pruning: bool = True,
     see_margin: int = SEE_PRUNING_MARGIN,
+    use_rfp: bool = True,
+    rfp_margin: int = RFP_MARGIN,
+    rfp_max_depth: int = RFP_MAX_DEPTH,
 ) -> list[dict]:
 
     net_path = str(net) if net is not None else None
@@ -181,6 +184,7 @@ def run_benchmark(
         use_delta=use_delta,
         use_see_pruning=use_see_pruning,
         see_margin=see_margin,
+        use_rfp=use_rfp, rfp_margin=rfp_margin, rfp_max_depth=rfp_max_depth,
         use_nmp=use_nmp,
         use_lmr=use_lmr,
         dynamic_lmr=dynamic_lmr,
@@ -202,6 +206,7 @@ def run_benchmark(
                 use_delta=use_delta,
                 use_see_pruning=use_see_pruning,
                 see_margin=see_margin,
+                use_rfp=use_rfp, rfp_margin=rfp_margin, rfp_max_depth=rfp_max_depth,
                 use_nmp=use_nmp,
                 use_lmr=use_lmr,
                 dynamic_lmr=dynamic_lmr,
@@ -278,6 +283,10 @@ def print_summary(rows):
         "q_see_check_exempt",
         "q_see_endgame_exempt",
         "q_see_pruned",
+        "rfp_attempts",
+        "rfp_cutoffs",
+        "rfp_skipped_material",
+        "rfp_stalemates",
         "nmp_attempts",
         "nmp_skipped_material",
         "nmp_skipped_static",
@@ -392,6 +401,11 @@ def print_summary(rows):
     print(f"Checking captures kept: {totals['q_see_check_exempt']:,}")
     print(f"Endgame captures kept: {totals['q_see_endgame_exempt']:,}")
     print(f"SEE captures pruned: {totals['q_see_pruned']:,}")
+    print("\nReverse futility pruning statistics:")
+    print(f"rfp_attempts: {totals['rfp_attempts']:,}")
+    print(f"rfp_cutoffs: {totals['rfp_cutoffs']:,}")
+    print(f"rfp_skipped_material: {totals['rfp_skipped_material']:,}")
+    print(f"rfp_stalemates: {totals['rfp_stalemates']:,}")
     print("\nNull-move pruning statistics:")
     print(f"NMP attempts:           {totals['nmp_attempts']:,}")
     print(f"Skipped (low material): {totals['nmp_skipped_material']:,}")
@@ -438,6 +452,9 @@ def main():
     ap.add_argument("--no-delta", action="store_true", help="Disable delta pruning")
     ap.add_argument("--see-margin", type=int, default=SEE_PRUNING_MARGIN, help="SEE pruning threshold in cp")
     ap.add_argument("--no-see-pruning", action="store_true", help="Disable quiescence SEE pruning")
+    ap.add_argument("--no-rfp", action="store_true")
+    ap.add_argument("--rfp-margin", type=int, default=RFP_MARGIN)
+    ap.add_argument("--rfp-max-depth", type=int, default=RFP_MAX_DEPTH)
     ap.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     ap.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
     ap.add_argument("--static-lmr", action="store_true", help="Original V8 fixed 1-ply LMR baseline")
@@ -456,6 +473,9 @@ def main():
     if not -100000 <= args.see_margin <= 0:
         ap.error("see-margin must be between -100000 and 0")
     print(f"SEE pruning: {'off' if args.no_see_pruning else str(args.see_margin) + ' cp'}")
+    if not 0 <= args.rfp_margin <= 10000 or not 1 <= args.rfp_max_depth <= 6:
+        ap.error("rfp-margin must be in [0,10000], rfp-max-depth in [1,6]")
+    print(f"RFP: {'off' if args.no_rfp else str(args.rfp_margin) + ' cp/ply'}, max depth {args.rfp_max_depth}")
     positions = load_positions(args.positions)
 
     print(
@@ -473,6 +493,7 @@ def main():
         use_delta=not args.no_delta,
         use_see_pruning=not args.no_see_pruning,
         see_margin=args.see_margin,
+        use_rfp=not args.no_rfp, rfp_margin=args.rfp_margin, rfp_max_depth=args.rfp_max_depth,
         use_nmp=not args.no_nmp,
         use_lmr=not args.no_lmr,
         dynamic_lmr=not args.static_lmr,

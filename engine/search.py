@@ -40,6 +40,7 @@ from .search_stats import (
     LMR_SKIPPED_TACTICAL, LMR_SKIPPED_PRIORITY,
     LMR_REDUCTION_1, LMR_REDUCTION_2,
     Q_SEE_ELIGIBLE, Q_SEE_BELOW, Q_SEE_CHECK_EXEMPT, Q_SEE_ENDGAME_EXEMPT, Q_SEE_PRUNED,
+    RFP_ATTEMPTS, RFP_CUTOFFS, RFP_SKIPPED_MATERIAL, RFP_STALEMATES,
     create_stats, get_stats,
 )
 from .tt import (
@@ -75,6 +76,9 @@ CHECK_NMP = 16
 CHECK_LMR = 32
 CHECK_LMR_DYNAMIC = 64  # Internal switch; no effect unless CHECK_LMR is enabled.
 CHECK_SEE = 128
+CHECK_RFP = 256
+RFP_MARGIN = 120
+RFP_MAX_DEPTH = 3
 SEE_PRUNING_MARGIN = -100
 SEE_ENDGAME_MAX_PIECES = 8
 LMR_MIN_DEPTH = 3
@@ -476,10 +480,23 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
 # -----------------------------------------------------------------------------
 # Main alpha-beta / negamax search
 # -----------------------------------------------------------------------------
+@njit(inline="always")
+def _rfp_material_ok(pieces, occupancy):
+    if pop_count(occupancy[BOTH]) <= SEE_ENDGAME_MAX_PIECES:
+        return False
+    for color in range(2):
+        base = 6 * color
+        if (pieces[base + 4] == 0
+                and pop_count(pieces[base + 3]) <= 1
+                and pop_count(pieces[base + 1] | pieces[base + 2]) <= 1):
+            return False
+    return True
+
+
 @njit(nogil=True)
 def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
              moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
-             out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, allow_null, see_margin=SEE_PRUNING_MARGIN):
+             out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, allow_null, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH):
     stats[NODES] += 1
     if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
@@ -523,6 +540,30 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         stats[TT_CUTOFFS] += 1
         return tt_score
 
+    # V14.1: conservative reverse futility, before NMP and move generation.
+    # A null-window fail-high is a heuristic bound, not an exact evaluation.
+    static_eval_known = False
+    static_eval = 0
+    if ((checks & CHECK_RFP) and allow_null and ply > 0 and not check
+            and not claimable and 1 <= depth <= rfp_max_depth
+            and beta - alpha == 1 and state[HALFMOVE] < 100 - depth
+            and -MATE_SCORE + MAX_PLY < alpha <= beta < MATE_SCORE - MAX_PLY):
+        if _rfp_material_ok(pieces, occupancy):
+            stats[RFP_ATTEMPTS] += 1
+            static_eval = evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
+            stats[EVAL_CALLS] += 1
+            static_eval_known = True
+            if static_eval - rfp_margin * depth >= beta:
+                # Stalemate is a draw, even when the static score is high.
+                if not _has_legal_move(pieces, occupancy, state, ply,
+                                       moves, undo, undo_hash, hash_key):
+                    stats[RFP_STALEMATES] += 1
+                    return 0
+                stats[RFP_CUTOFFS] += 1
+                return beta
+        else:
+            stats[RFP_SKIPPED_MATERIAL] += 1
+
     # Null Move Pruning (V7). Search a synthetic pass with a reduced depth.
     # - No NMP in check, PV/full-window nodes, mate windows or claim positions.
     # - Pawn-only/very sparse material is excluded for zugzwang safety.
@@ -555,8 +596,9 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
             stats[NMP_SKIPPED_MATERIAL] += 1
         else:
             stats[NMP_ATTEMPTS] += 1
-            static_eval = evaluate_accumulators(acc[ply], side, out, out_bias)
-            stats[EVAL_CALLS] += 1
+            if not static_eval_known:
+                static_eval = evaluate_accumulators(acc[ply], side, out, out_bias)
+                stats[EVAL_CALLS] += 1
             if static_eval < beta:
                 stats[NMP_SKIPPED_STATIC] += 1
             else:
@@ -577,7 +619,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     ply + 1, -beta, -beta + 1,
                     moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
                     out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset,
-                    checks & ~CHECK_REPETITION, False, see_margin,
+                    checks & ~(CHECK_REPETITION | CHECK_RFP), False, see_margin, rfp_margin, rfp_max_depth,
                 )
                 # Restore even when stop was requested.
                 state[SIDE] = old_side
@@ -595,7 +637,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                             beta - 1, beta,
                             moves, undo, undo_hash, hash_key, hashes, acc, ft,
                             out, out_bias, tt, stats, stop_flag, killers,
-                            history, quiet_tried, see_cache, offset, checks, False, see_margin,
+                            history, quiet_tried, see_cache, offset, checks & ~CHECK_RFP, False, see_margin, rfp_margin, rfp_max_depth,
                         )
                         if stop_flag[0]:
                             return 0
@@ -632,7 +674,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth,
                 )
             else:
                 # V8.1: optional dynamic LMR on late quiet moves in PVS.
@@ -692,7 +734,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                         depth - 1 - reduction, ply + 1,
                         -alpha - 1, -alpha, moves, undo, undo_hash,
                         hash_key, hashes, acc, ft, out, out_bias, tt,
-                        stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin,
+                        stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth,
                     )
                     if not stop_flag[0]:
                         if score <= alpha:
@@ -705,7 +747,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                                 pieces, occupancy, state, depth - 1, ply + 1,
                                 -alpha - 1, -alpha, moves, undo, undo_hash,
                                 hash_key, hashes, acc, ft, out, out_bias, tt,
-                                stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin,
+                                stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth,
                             )
                             if not stop_flag[0]:
                                 if score >= beta:
@@ -717,7 +759,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -alpha - 1, -alpha, moves, undo, undo_hash,
                         hash_key, hashes, acc, ft, out, out_bias, tt,
-                        stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin,
+                        stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth,
                     )
                 # PVS full-window re-search only after a full-depth null window.
                 if not stop_flag[0] and alpha < score < beta:
@@ -725,7 +767,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     score = -_negamax(
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -beta, -alpha, moves, undo, undo_hash,
-                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin,
+                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth,
                     )
             if score > best:
                 best, best_move = score, int(move)
@@ -795,7 +837,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
-          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin=SEE_PRUNING_MARGIN):
+          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH):
     automatic, claimable = _draw_info(pieces, state, hashes, offset, 0, checks)
     if automatic:
         if in_check(state[SIDE], pieces, occupancy[BOTH]) and not _has_legal_move(
@@ -821,17 +863,17 @@ def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
             if legal_count == 1:
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -beta, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth)
             else:
                 stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -alpha - 1, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth)
                 if not stop_flag[0] and alpha < score < beta:
                     stats[PVS_RESEARCHES] += 1
                     score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                       -beta, -alpha, moves, undo, undo_hash,
-                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin)
+                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth)
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
@@ -872,19 +914,26 @@ def move_to_uci(move):
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            stop_flag=None, on_depth=None, position_history=None,
            check_material=True, check_repetition=True, check_stalemate=True,
-           use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True, see_margin=SEE_PRUNING_MARGIN):
+           use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True, see_margin=SEE_PRUNING_MARGIN,
+           use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
     checks = ((CHECK_MATERIAL if check_material else 0)
               | (CHECK_REPETITION if check_repetition else 0)
               | (CHECK_STALEMATE if check_stalemate else 0)
               | (CHECK_DELTA if use_delta else 0)
               | (CHECK_SEE if use_see_pruning else 0)
+              | (CHECK_RFP if use_rfp else 0)
               | (CHECK_NMP if use_nmp else 0)
               | (CHECK_LMR if use_lmr else 0)
               | (CHECK_LMR_DYNAMIC if use_lmr and dynamic_lmr else 0))
     if not -100000 <= see_margin <= 0 or int(see_margin) != see_margin:
         raise ValueError("see_margin must be an integer between -100000 and 0")
     see_margin = int(see_margin)
+    if not 0 <= rfp_margin <= 10000 or int(rfp_margin) != rfp_margin:
+        raise ValueError("rfp_margin must be an integer in [0, 10000]")
+    if not 1 <= rfp_max_depth <= 6 or int(rfp_max_depth) != rfp_max_depth:
+        raise ValueError("rfp_max_depth must be an integer in [1, 6]")
+    rfp_margin, rfp_max_depth = int(rfp_margin), int(rfp_max_depth)
     # UCI passes a shared int32[1] stop flag; default is never stopped.
     if stop_flag is None:
         stop_flag = np.zeros(1, dtype=np.int32)
@@ -962,7 +1011,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             mv, score = _root(
                 pieces, occupancy, state, depth, alpha, beta, moves, undo,
                 undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
-                stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin,
+                stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin, rfp_margin, rfp_max_depth,
             )
             if stop_flag[0]:
                 break
@@ -1018,6 +1067,9 @@ if __name__ == "__main__":
     parser.add_argument("--no-delta", action="store_true", help="Disable experimental quiescence delta pruning")
     parser.add_argument("--see-margin", type=int, default=SEE_PRUNING_MARGIN, help="SEE pruning threshold in cp")
     parser.add_argument("--no-see-pruning", action="store_true", help="Disable quiescence SEE pruning")
+    parser.add_argument("--no-rfp", action="store_true")
+    parser.add_argument("--rfp-margin", type=int, default=RFP_MARGIN)
+    parser.add_argument("--rfp-max-depth", type=int, default=RFP_MAX_DEPTH)
     parser.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     parser.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
     parser.add_argument("--static-lmr", action="store_true", help="Use original V8 fixed 1-ply LMR (default)")
@@ -1029,4 +1081,5 @@ if __name__ == "__main__":
                  check_stalemate=not args.no_stalemate,
                  use_delta=not args.no_delta, use_nmp=not args.no_nmp,
                  use_see_pruning=not args.no_see_pruning, see_margin=args.see_margin,
+                 use_rfp=not args.no_rfp, rfp_margin=args.rfp_margin, rfp_max_depth=args.rfp_max_depth,
                  use_lmr=not args.no_lmr, dynamic_lmr=args.dynamic_lmr and not args.static_lmr))

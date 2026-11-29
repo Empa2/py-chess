@@ -53,7 +53,11 @@ Q_SEE_BELOW = 43
 Q_SEE_CHECK_EXEMPT = 44
 Q_SEE_ENDGAME_EXEMPT = 45
 Q_SEE_PRUNED = 46
-STATS_COUNT = 47
+RFP_ATTEMPTS = 47
+RFP_CUTOFFS = 48
+RFP_SKIPPED_MATERIAL = 49
+RFP_STALEMATES = 50
+STATS_COUNT = 51
 
 
 @dataclass
@@ -106,6 +110,10 @@ class SearchStats:
     q_see_check_exempt: int = 0
     q_see_endgame_exempt: int = 0
     q_see_pruned: int = 0
+    rfp_attempts: int = 0
+    rfp_cutoffs: int = 0
+    rfp_skipped_material: int = 0
+    rfp_stalemates: int = 0
     depth: int = 0
     elapsed: float = 0.0
     nps: int = 0
@@ -198,6 +206,10 @@ def get_stats(raw, depth=0, elapsed=0.0):
         q_see_check_exempt=int(raw[Q_SEE_CHECK_EXEMPT]),
         q_see_endgame_exempt=int(raw[Q_SEE_ENDGAME_EXEMPT]),
         q_see_pruned=int(raw[Q_SEE_PRUNED]),
+        rfp_attempts=int(raw[RFP_ATTEMPTS]),
+        rfp_cutoffs=int(raw[RFP_CUTOFFS]),
+        rfp_skipped_material=int(raw[RFP_SKIPPED_MATERIAL]),
+        rfp_stalemates=int(raw[RFP_STALEMATES]),
         depth=int(depth),
         elapsed=elapsed,
         nps=int((int(raw[NODES]) + int(raw[QNODES])) / elapsed) if elapsed > 0 else 0,
