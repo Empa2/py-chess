@@ -20,7 +20,7 @@ from statistics import median
 import sys
 
 from engine.board import START_FEN, load_fen
-from engine.search import search, SEE_PRUNING_MARGIN, RFP_MARGIN, RFP_MAX_DEPTH
+from engine.search import search, SEE_PRUNING_MARGIN, RFP_MARGIN, RFP_MAX_DEPTH, FUTILITY_MARGIN, FUTILITY_MAX_DEPTH
 from engine.search_stats import SearchStats
 
 
@@ -163,6 +163,9 @@ def run_benchmark(
     dynamic_lmr: bool = True,
     use_see_pruning: bool = True,
     see_margin: int = SEE_PRUNING_MARGIN,
+    use_futility: bool = True,
+    futility_margin: int = FUTILITY_MARGIN,
+    futility_max_depth: int = FUTILITY_MAX_DEPTH,
     use_rfp: bool = True,
     rfp_margin: int = RFP_MARGIN,
     rfp_max_depth: int = RFP_MAX_DEPTH,
@@ -184,6 +187,7 @@ def run_benchmark(
         use_delta=use_delta,
         use_see_pruning=use_see_pruning,
         see_margin=see_margin,
+        use_futility=use_futility, futility_margin=futility_margin, futility_max_depth=futility_max_depth,
         use_rfp=use_rfp, rfp_margin=rfp_margin, rfp_max_depth=rfp_max_depth,
         use_nmp=use_nmp,
         use_lmr=use_lmr,
@@ -206,6 +210,7 @@ def run_benchmark(
                 use_delta=use_delta,
                 use_see_pruning=use_see_pruning,
                 see_margin=see_margin,
+                use_futility=use_futility, futility_margin=futility_margin, futility_max_depth=futility_max_depth,
                 use_rfp=use_rfp, rfp_margin=rfp_margin, rfp_max_depth=rfp_max_depth,
                 use_nmp=use_nmp,
                 use_lmr=use_lmr,
@@ -283,6 +288,10 @@ def print_summary(rows):
         "q_see_check_exempt",
         "q_see_endgame_exempt",
         "q_see_pruned",
+        "fp_attempts",
+        "fp_eligible",
+        "fp_check_exempt",
+        "fp_pruned",
         "rfp_attempts",
         "rfp_cutoffs",
         "rfp_skipped_material",
@@ -406,6 +415,12 @@ def print_summary(rows):
     print(f"rfp_cutoffs: {totals['rfp_cutoffs']:,}")
     print(f"rfp_skipped_material: {totals['rfp_skipped_material']:,}")
     print(f"rfp_stalemates: {totals['rfp_stalemates']:,}")
+    print("\nFutility pruning statistics:")
+    print(f"fp_attempts: {totals['fp_attempts']:,}")
+    print(f"fp_eligible: {totals['fp_eligible']:,}")
+    print(f"fp_check_exempt: {totals['fp_check_exempt']:,}")
+    print(f"fp_pruned: {totals['fp_pruned']:,}")
+
     print("\nNull-move pruning statistics:")
     print(f"NMP attempts:           {totals['nmp_attempts']:,}")
     print(f"Skipped (low material): {totals['nmp_skipped_material']:,}")
@@ -452,6 +467,9 @@ def main():
     ap.add_argument("--no-delta", action="store_true", help="Disable delta pruning")
     ap.add_argument("--see-margin", type=int, default=SEE_PRUNING_MARGIN, help="SEE pruning threshold in cp")
     ap.add_argument("--no-see-pruning", action="store_true", help="Disable quiescence SEE pruning")
+    ap.add_argument("--no-futility", action="store_true")
+    ap.add_argument("--futility-margin", type=int, default=FUTILITY_MARGIN)
+    ap.add_argument("--futility-max-depth", type=int, default=FUTILITY_MAX_DEPTH)
     ap.add_argument("--no-rfp", action="store_true")
     ap.add_argument("--rfp-margin", type=int, default=RFP_MARGIN)
     ap.add_argument("--rfp-max-depth", type=int, default=RFP_MAX_DEPTH)
@@ -475,6 +493,9 @@ def main():
     print(f"SEE pruning: {'off' if args.no_see_pruning else str(args.see_margin) + ' cp'}")
     if not 0 <= args.rfp_margin <= 10000 or not 1 <= args.rfp_max_depth <= 6:
         ap.error("rfp-margin must be in [0,10000], rfp-max-depth in [1,6]")
+    if not 0 <= args.futility_margin <= 10000 or not 1 <= args.futility_max_depth <= 3:
+        ap.error("futility-margin must be in [0,10000], futility-max-depth in [1,3]")
+    print(f"Futility: {'off' if args.no_futility else args.futility_margin}, max depth {args.futility_max_depth}")
     print(f"RFP: {'off' if args.no_rfp else str(args.rfp_margin) + ' cp/ply'}, max depth {args.rfp_max_depth}")
     positions = load_positions(args.positions)
 
@@ -493,6 +514,7 @@ def main():
         use_delta=not args.no_delta,
         use_see_pruning=not args.no_see_pruning,
         see_margin=args.see_margin,
+        use_futility=not args.no_futility, futility_margin=args.futility_margin, futility_max_depth=args.futility_max_depth,
         use_rfp=not args.no_rfp, rfp_margin=args.rfp_margin, rfp_max_depth=args.rfp_max_depth,
         use_nmp=not args.no_nmp,
         use_lmr=not args.no_lmr,

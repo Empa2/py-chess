@@ -57,7 +57,11 @@ RFP_ATTEMPTS = 47
 RFP_CUTOFFS = 48
 RFP_SKIPPED_MATERIAL = 49
 RFP_STALEMATES = 50
-STATS_COUNT = 51
+FP_ATTEMPTS = 51
+FP_ELIGIBLE = 52
+FP_CHECK_EXEMPT = 53
+FP_PRUNED = 54
+STATS_COUNT = 55
 
 
 @dataclass
@@ -114,6 +118,10 @@ class SearchStats:
     rfp_cutoffs: int = 0
     rfp_skipped_material: int = 0
     rfp_stalemates: int = 0
+    fp_attempts: int = 0
+    fp_eligible: int = 0
+    fp_check_exempt: int = 0
+    fp_pruned: int = 0
     depth: int = 0
     elapsed: float = 0.0
     nps: int = 0
@@ -210,6 +218,10 @@ def get_stats(raw, depth=0, elapsed=0.0):
         rfp_cutoffs=int(raw[RFP_CUTOFFS]),
         rfp_skipped_material=int(raw[RFP_SKIPPED_MATERIAL]),
         rfp_stalemates=int(raw[RFP_STALEMATES]),
+        fp_attempts=int(raw[FP_ATTEMPTS]),
+        fp_eligible=int(raw[FP_ELIGIBLE]),
+        fp_check_exempt=int(raw[FP_CHECK_EXEMPT]),
+        fp_pruned=int(raw[FP_PRUNED]),
         depth=int(depth),
         elapsed=elapsed,
         nps=int((int(raw[NODES]) + int(raw[QNODES])) / elapsed) if elapsed > 0 else 0,
