@@ -9,7 +9,7 @@ from engine.search import _quiescence, MAX_PLY, MAX_MOVES, ALL_CHECKS, CHECK_DEL
 from engine.search_stats import create_stats, get_stats
 
 
-def probe(fen, enabled, margin=-200):
+def probe(fen, enabled, margin=-200, delta=False, qsearch=_quiescence, alpha=-10000, beta=10000):
     p,o,s = load_fen(fen)
     original = [a.copy() for a in (p,o,s)]
     ft,bias,out,out_bias = load_nnue(Path(__file__).resolve().parents[1]/'nets/nnue_128_v1.bin')
@@ -22,9 +22,10 @@ def probe(fen, enabled, margin=-200):
     acc = np.empty((MAX_PLY+1,2,HIDDEN),np.int32)
     refresh_accumulators(p,ft,bias,acc[0]); initial_acc = acc[0].copy()
     stats = create_stats()
-    checks = ALL_CHECKS & ~CHECK_DELTA
+    checks = ALL_CHECKS
+    if not delta: checks &= ~CHECK_DELTA
     if not enabled: checks &= ~CHECK_SEE
-    score = _quiescence(p,o,s,0,-10000,10000,moves,undo,undo_hash,key,hashes,acc,ft,out,out_bias,stats,np.zeros(1,np.int32),np.zeros((MAX_PLY,2),np.uint16),np.zeros((2,64,64),np.int32),np.empty((MAX_PLY,MAX_MOVES),np.int32),0,checks,-1,False,margin)
+    score = qsearch(p,o,s,0,alpha,beta,moves,undo,undo_hash,key,hashes,acc,ft,out,out_bias,stats,np.zeros(1,np.int32),np.zeros((MAX_PLY,2),np.uint16),np.zeros((2,64,64),np.int32),np.empty((MAX_PLY,MAX_MOVES),np.int32),0,checks,-1,False,margin)
     assert all(np.array_equal(a,b) for a,b in zip((p,o,s),original))
     assert key[0] == initial_key
     assert np.array_equal(acc[0],initial_acc)

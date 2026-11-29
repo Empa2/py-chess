@@ -75,7 +75,7 @@ CHECK_NMP = 16
 CHECK_LMR = 32
 CHECK_LMR_DYNAMIC = 64  # Internal switch; no effect unless CHECK_LMR is enabled.
 CHECK_SEE = 128
-SEE_PRUNING_MARGIN = -200
+SEE_PRUNING_MARGIN = -100
 SEE_ENDGAME_MAX_PIECES = 8
 LMR_MIN_DEPTH = 3
 LMR_MIN_MOVES = 4  # Reduce starting with the fourth legal move.
@@ -366,48 +366,48 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
         # V12.2: no virtual indices needed for SEE ordering.
         count = generate_tactical_compact(pieces, occupancy, state, moves[ply])
     legal_any = False
+    # Ordinary captures always remove exactly one piece.
+    see_endgame = -1
     for i in range(count):
         if check:
             move = _next_move(moves, ply, i, count, pieces, state, 0, killers, False, history, see_cache)
         else:
             move = _next_tactical_see(moves, see_cache, ply, i, count, pieces, state)
-        tactical = M.is_capture(move) or M.is_promotion(move)
-        # Capture value must be recorded before make_move removes the victim.
-        # En passant captures a pawn off the target square.
-        delta_eligible = (not check and (checks & CHECK_DELTA) != 0
-                          and M.is_capture(move) and not M.is_promotion(move))
+        capture = M.is_capture(move)
+        promotion = M.is_promotion(move)
+        tactical = capture or promotion
+        ordinary_capture = not check and capture and not promotion
+        en_passant = M.move_flag(move) == M.EN_PASSANT
+        # Delta pruning uses the captured piece saved by make_move_hashed.
+        delta_eligible = (ordinary_capture and (checks & CHECK_DELTA) != 0)
         # V13.1: keep special moves and mate-score windows intact.
-        see_eligible = (not check and (checks & CHECK_SEE) != 0
-                        and M.is_capture(move) and not M.is_promotion(move)
-                        and M.move_flag(move) != M.EN_PASSANT
+        see_eligible = (ordinary_capture and (checks & CHECK_SEE) != 0
+                        and not en_passant
                         and alpha > -MATE_SCORE + MAX_PLY
                         and beta < MATE_SCORE - MAX_PLY)
         exchange = 0
         if see_eligible:
             exchange = (see(pieces, state, move) if count == 1
                         else see_cache[ply, i])
-        victim_value = 0
-        if delta_eligible:
-            if M.move_flag(move) == M.EN_PASSANT:
-                victim_value = PIECE_VALUE[0]
-            else:
-                victim = get_piece_at(pieces, M.move_target(move))
-                if victim >= 0:
-                    victim_value = PIECE_VALUE[victim % 6]
         legal = make_move_hashed(
             pieces, occupancy, state, move,
             undo, undo_hash, hash_key, ply,
         )
         if legal:
             legal_any = True
+            gives_check = -1
             if delta_eligible:
+                # The undo entry records the original captured piece, including EP.
+                victim = undo[ply, 0]
+                victim_value = PIECE_VALUE[victim % 6] if victim >= 0 else 0
                 stats[Q_DELTA_ELIGIBLE] += 1
                 # Only prune a legal non-promotion capture in a node that is
                 # not in check. Preserve all checks: checking captures are
                 # searched even when the optimistic material bound fails.
                 if stand + victim_value + DELTA_MARGIN < alpha:
                     stats[Q_DELTA_MARGIN_FAIL] += 1
-                    if not in_check(state[SIDE], pieces, occupancy[BOTH]):
+                    gives_check = int(in_check(state[SIDE], pieces, occupancy[BOTH]))
+                    if gives_check == 0:
                         stats[Q_DELTA_PRUNED] += 1
                         unmake_move_hashed(pieces, occupancy, state, move,
                                            undo, undo_hash, hash_key, ply)
@@ -423,17 +423,22 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                     stats[Q_SEE_BELOW] += 1
                     # One piece was captured: <= 7 remaining means <= 8
                     # before the move. Keep low-material endgames intact.
-                    if pop_count(occupancy[BOTH]) <= SEE_ENDGAME_MAX_PIECES - 1:
+                    if see_endgame < 0:
+                        see_endgame = int(pop_count(occupancy[BOTH]) <= SEE_ENDGAME_MAX_PIECES - 1)
+                    if see_endgame != 0:
                         stats[Q_SEE_ENDGAME_EXEMPT] += 1
-                    elif in_check(state[SIDE], pieces, occupancy[BOTH]):
-                        stats[Q_SEE_CHECK_EXEMPT] += 1
                     else:
-                        stats[Q_SEE_PRUNED] += 1
-                        unmake_move_hashed(pieces, occupancy, state, move,
-                                           undo, undo_hash, hash_key, ply)
-                        if stop_flag[0]:
-                            return 0
-                        continue
+                        if gives_check < 0:
+                            gives_check = int(in_check(state[SIDE], pieces, occupancy[BOTH]))
+                        if gives_check != 0:
+                            stats[Q_SEE_CHECK_EXEMPT] += 1
+                        else:
+                            stats[Q_SEE_PRUNED] += 1
+                            unmake_move_hashed(pieces, occupancy, state, move,
+                                               undo, undo_hash, hash_key, ply)
+                            if stop_flag[0]:
+                                return 0
+                            continue
             if check or tactical:
                 _advance_nnue(acc, ply, ft, pieces, state, move, undo)
                 hashes[offset + ply + 1] = hash_key[0]
