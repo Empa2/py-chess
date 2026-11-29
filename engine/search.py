@@ -485,7 +485,7 @@ def _quiescence_recursive(pieces, occupancy, state, ply, alpha, beta, moves, und
 
 # Experimental explicit qsearch frames. Move, undo, SEE, hash and NNUE
 # stacks remain shared with negamax and indexed by absolute ply.
-Q_ENTER, Q_NEXT, Q_AFTER_CHILD = 0, 1, 2
+Q_ENTER, Q_NEXT, Q_AFTER_CHILD, Q_EXIT = 0, 1, 2, 3
 Q_STATE, Q_ALPHA, Q_BETA, Q_CHECK, Q_STAND, Q_COUNT, Q_INDEX, Q_LEGAL, Q_ENDGAME, Q_MOVE = range(10)
 Q_FRAME_SIZE = 10
 
@@ -558,16 +558,14 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
                           stop_flag, killers, history, see_cache, offset, checks,
                           known_check, known_claimable, see_margin, qstack):
     root_ply = ply
-    qstack[ply, Q_ALPHA] = alpha
-    qstack[ply, Q_BETA] = beta
-    qstack[ply, Q_STATE] = Q_ENTER
+    phase = Q_ENTER
     result = 0
+    check = False
+    stand = count = i = 0
+    legal_found = False
+    see_endgame = -1
 
     while True:
-        phase = qstack[ply, Q_STATE]
-        alpha = qstack[ply, Q_ALPHA]
-        beta = qstack[ply, Q_BETA]
-
         if phase == Q_ENTER:
             terminal, result, alpha, check, stand, count = _q_enter(
                 pieces, occupancy, state, ply, alpha, beta, moves, undo,
@@ -576,61 +574,59 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
                 known_claimable if ply == root_ply else False,
             )
             if terminal:
-                if ply == root_ply:
-                    return result
-                ply -= 1
-                continue
-            qstack[ply, Q_ALPHA] = alpha
-            qstack[ply, Q_CHECK] = check
-            qstack[ply, Q_STAND] = stand
-            qstack[ply, Q_COUNT] = count
-            qstack[ply, Q_INDEX] = 0
-            qstack[ply, Q_LEGAL] = 0
-            qstack[ply, Q_ENDGAME] = -1
-            qstack[ply, Q_STATE] = Q_NEXT
+                phase = Q_EXIT
+            else:
+                i = 0
+                legal_found = False
+                see_endgame = -1
+                phase = Q_NEXT
+            continue
 
-        elif phase == Q_AFTER_CHILD:
+        if phase == Q_EXIT:
+            if ply == root_ply:
+                return result
+            ply -= 1
+            alpha = qstack[ply, Q_ALPHA]
+            beta = qstack[ply, Q_BETA]
+            check = qstack[ply, Q_CHECK] != 0
+            stand = qstack[ply, Q_STAND]
+            count = qstack[ply, Q_COUNT]
+            i = qstack[ply, Q_INDEX]
+            legal_found = qstack[ply, Q_LEGAL] != 0
+            see_endgame = qstack[ply, Q_ENDGAME]
+            phase = Q_AFTER_CHILD
+            continue
+
+        if phase == Q_AFTER_CHILD:
             move = np.uint16(qstack[ply, Q_MOVE])
             unmake_move_hashed(pieces, occupancy, state, move,
                                undo, undo_hash, hash_key, ply)
             if stop_flag[0]:
                 result = 0
-                if ply == root_ply:
-                    return result
-                ply -= 1
-                continue
-            score = -result
-            if score >= beta:
-                stats[Q_BETA_CUTOFFS] += 1
-                result = score
-                if ply == root_ply:
-                    return result
-                ply -= 1
-                continue
-            if score > alpha:
-                alpha = score
-                qstack[ply, Q_ALPHA] = alpha
-            qstack[ply, Q_STATE] = Q_NEXT
+                phase = Q_EXIT
+            else:
+                score = -result
+                if score >= beta:
+                    stats[Q_BETA_CUTOFFS] += 1
+                    result = score
+                    phase = Q_EXIT
+                else:
+                    if score > alpha:
+                        alpha = score
+                    phase = Q_NEXT
+            continue
 
-        # Q_NEXT: resume move ordering at the saved index.
-        check = qstack[ply, Q_CHECK] != 0
-        stand = qstack[ply, Q_STAND]
-        count = qstack[ply, Q_COUNT]
-        i = qstack[ply, Q_INDEX]
-        see_endgame = qstack[ply, Q_ENDGAME]
+        # Q_NEXT: active node stays in locals until a child is searched.
         if i >= count:
             result = alpha
-            if not qstack[ply, Q_LEGAL]:
+            if not legal_found:
                 if check:
                     result = -MATE_SCORE + ply
                 elif not _has_legal_move(pieces, occupancy, state, ply, moves,
                                          undo, undo_hash, hash_key):
                     result = 0
-            if ply == root_ply:
-                return result
-            ply -= 1
+            phase = Q_EXIT
             continue
-        qstack[ply, Q_INDEX] = i + 1
         if check:
             move = _next_move(moves, ply, i, count, pieces, state, 0, killers, False, history, see_cache)
         else:
@@ -651,12 +647,13 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
         if see_eligible:
             exchange = (see(pieces, state, move) if count == 1
                         else see_cache[ply, i])
+        i += 1
         legal = make_move_hashed(
             pieces, occupancy, state, move,
             undo, undo_hash, hash_key, ply,
         )
         if legal:
-            qstack[ply, Q_LEGAL] = 1
+            legal_found = True
             gives_check = -1
             if delta_eligible:
                 # The undo entry records the original captured piece, including EP.
@@ -675,9 +672,7 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
                                            undo, undo_hash, hash_key, ply)
                         if stop_flag[0]:
                             result = 0
-                            if ply == root_ply:
-                                return result
-                            ply -= 1
+                            phase = Q_EXIT
                         continue
                     stats[Q_DELTA_CHECK_EXEMPT] += 1
             # Delta pruning gets first refusal. Count only legal captures
@@ -690,7 +685,6 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
                     # before the move. Keep low-material endgames intact.
                     if see_endgame < 0:
                         see_endgame = int(pop_count(occupancy[BOTH]) <= SEE_ENDGAME_MAX_PIECES - 1)
-                        qstack[ply, Q_ENDGAME] = see_endgame
                     if see_endgame != 0:
                         stats[Q_SEE_ENDGAME_EXEMPT] += 1
                     else:
@@ -704,18 +698,23 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
                                                undo, undo_hash, hash_key, ply)
                             if stop_flag[0]:
                                 result = 0
-                                if ply == root_ply:
-                                    return result
-                                ply -= 1
+                                phase = Q_EXIT
                             continue
             if check or tactical:
                 _advance_nnue(acc, ply, ft, pieces, state, move, undo)
                 hashes[offset + ply + 1] = hash_key[0]
+                # Save only suspended parent frames, not the active node.
+                qstack[ply, Q_ALPHA] = alpha
+                qstack[ply, Q_BETA] = beta
+                qstack[ply, Q_CHECK] = check
+                qstack[ply, Q_STAND] = stand
+                qstack[ply, Q_COUNT] = count
+                qstack[ply, Q_INDEX] = i
+                qstack[ply, Q_LEGAL] = legal_found
+                qstack[ply, Q_ENDGAME] = see_endgame
                 qstack[ply, Q_MOVE] = move
-                qstack[ply, Q_STATE] = Q_AFTER_CHILD
-                qstack[ply + 1, Q_ALPHA] = -beta
-                qstack[ply + 1, Q_BETA] = -alpha
-                qstack[ply + 1, Q_STATE] = Q_ENTER
+                alpha, beta = -beta, -alpha
+                phase = Q_ENTER
                 ply += 1
                 continue
         unmake_move_hashed(
@@ -724,9 +723,7 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
         )
         if stop_flag[0]:
             result = 0
-            if ply == root_ply:
-                return result
-            ply -= 1
+            phase = Q_EXIT
 
 
 @njit(nogil=True)
