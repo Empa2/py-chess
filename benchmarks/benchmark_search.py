@@ -20,7 +20,7 @@ from statistics import median
 import sys
 
 from engine.board import START_FEN, load_fen
-from engine.search import search
+from engine.search import search, SEE_PRUNING_MARGIN
 from engine.search_stats import SearchStats
 
 
@@ -162,6 +162,7 @@ def run_benchmark(
     use_lmr: bool = True,
     dynamic_lmr: bool = True,
     use_see_pruning: bool = True,
+    see_margin: int = SEE_PRUNING_MARGIN,
 ) -> list[dict]:
 
     net_path = str(net) if net is not None else None
@@ -179,6 +180,7 @@ def run_benchmark(
         verbose=False,
         use_delta=use_delta,
         use_see_pruning=use_see_pruning,
+        see_margin=see_margin,
         use_nmp=use_nmp,
         use_lmr=use_lmr,
         dynamic_lmr=dynamic_lmr,
@@ -199,6 +201,7 @@ def run_benchmark(
                 verbose=False,
                 use_delta=use_delta,
                 use_see_pruning=use_see_pruning,
+                see_margin=see_margin,
                 use_nmp=use_nmp,
                 use_lmr=use_lmr,
                 dynamic_lmr=dynamic_lmr,
@@ -433,6 +436,7 @@ def main():
     ap.add_argument("--net", type=Path, default=None)
     ap.add_argument("--tt-mb", type=float, default=32)
     ap.add_argument("--no-delta", action="store_true", help="Disable delta pruning")
+    ap.add_argument("--see-margin", type=int, default=SEE_PRUNING_MARGIN, help="SEE pruning threshold in cp")
     ap.add_argument("--no-see-pruning", action="store_true", help="Disable quiescence SEE pruning")
     ap.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     ap.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
@@ -449,6 +453,9 @@ def main():
     if args.depth < 1 or args.repeats < 1 or args.tt_mb <= 0:
         ap.error("depth, repeats and tt-mb must be positive")
 
+    if not -100000 <= args.see_margin <= 0:
+        ap.error("see-margin must be between -100000 and 0")
+    print(f"SEE pruning: {'off' if args.no_see_pruning else str(args.see_margin) + ' cp'}")
     positions = load_positions(args.positions)
 
     print(
@@ -465,6 +472,7 @@ def main():
         args.tt_mb,
         use_delta=not args.no_delta,
         use_see_pruning=not args.no_see_pruning,
+        see_margin=args.see_margin,
         use_nmp=not args.no_nmp,
         use_lmr=not args.no_lmr,
         dynamic_lmr=not args.static_lmr,
