@@ -38,7 +38,7 @@ def get_piece_at(pieces, square):
     return -1
 
 
-@njit
+@njit(cache=True)
 def update_occupancy(pieces, occupancy):
     """Recompute occupancy in-place. During search, update it incrementally."""
     white = np.uint64(0)

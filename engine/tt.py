@@ -100,7 +100,7 @@ def _bucket(tt, key):
     return int(key & np.uint64(tt[KEYS].shape[0] - 1))
 
 
-@njit
+@njit(cache=True)
 def probe_tt(tt, key, depth, alpha, beta, ply):
     """Return (found, cutoff, score, best_move, stored_depth, flag).
 
@@ -124,7 +124,7 @@ def probe_tt(tt, key, depth, alpha, beta, ply):
     return False, False, 0, 0, -1, -1
 
 
-@njit
+@njit(cache=True)
 def store_tt(tt, key, depth, score, flag, best_move, ply):
     """Store with same-key depth preference, aging, and depth-based eviction.
 

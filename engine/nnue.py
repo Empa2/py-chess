@@ -70,7 +70,7 @@ def feature_indices(piece, square):
     return fw, fb
 
 
-@njit
+@njit(cache=True)
 def refresh_accumulators(pieces, ft, bias, accumulators):
     """Rebuild both accumulators in-place into int32[2,128].
 
@@ -97,7 +97,7 @@ def refresh_accumulators(pieces, ft, bias, accumulators):
             bits &= bits - np.uint64(1)
 
 
-@njit
+@njit(cache=True)
 def evaluate_accumulators(accumulators, side, output_weights, output_bias):
     """Evaluate using Bullet's exact two-stage integer scaling; returns STM cp."""
     us = side
@@ -122,7 +122,7 @@ def evaluate_accumulators(accumulators, side, output_weights, output_bias):
     return _trunc_div(total, QA * QB)
 
 
-@njit
+@njit(cache=True)
 def evaluate(pieces, side, ft, bias, output_weights, output_bias):
     """Standalone full-refresh evaluator, slower than future incremental eval."""
     acc = np.empty((2, HIDDEN), dtype=np.int32)
