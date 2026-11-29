@@ -16,7 +16,7 @@ from .constants import WHITE, BOTH
 from .bitboard import pop_count
 from .see import see
 from . import move as M
-from .movegen import generate_moves, in_check
+from .movegen import generate_moves, in_check, has_legal_noncastle_move
 from .make_move import make_move, unmake_move
 from .zobrist import compute_hash, make_move_hashed, unmake_move_hashed
 from .nnue import HIDDEN, load_nnue, refresh_accumulators, evaluate_accumulators
@@ -236,6 +236,11 @@ def _draw_info(pieces, state, hashes, offset, ply, checks=ALL_CHECKS):
 @njit(inline="always")
 def _has_legal_move(pieces, occupancy, state, ply, moves, undo,
                     undo_hash, hash_key):
+    # V10.8: Ordinary legal moves can be proven without building a move
+    # list or touching board, undo, hash or NNUE state. Keep the original
+    # exhaustive probe as a conservative fallback (including castling).
+    if has_legal_noncastle_move(pieces, occupancy, state):
+        return True
     count = generate_moves(pieces, occupancy, state, moves[ply])
     for i in range(count):
         move = moves[ply, i]

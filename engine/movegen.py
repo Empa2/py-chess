@@ -112,7 +112,7 @@ def in_check(side, pieces, occupied):
         return True  # Invalid position; never consider kingless side safe.
     return is_square_attacked(_lsb(king), 1-side, pieces, occupied)
 
-@njit
+@njit(cache=True)
 def generate_moves(pieces, occupancy, state, moves):
     """Fill moves with pseudo-legal moves. Returns number of moves."""
     side = state[SIDE]
@@ -156,3 +156,97 @@ def generate_moves(pieces, occupancy, state, moves):
                     if not is_square_attacked(60, C.WHITE, pieces, occupied) and not is_square_attacked(59, C.WHITE, pieces, occupied) and not is_square_attacked(58, C.WHITE, pieces, occupied):
                         n = _put(moves, n, 60, 58, M.QUEEN_CASTLE)
     return n
+
+
+@njit(inline='always')
+def _legal_target(pieces, occupied, enemy_offset, king_sq, fr, to, captured_sq):
+    """King safety after a non-castling move, without mutating the board."""
+    fr_mask = np.uint64(1) << fr
+    to_mask = np.uint64(1) << to
+    captured_mask = np.uint64(1) << captured_sq
+    after = (occupied & ~fr_mask & ~captured_mask) | to_mask
+    keep = ~captured_mask
+    if PAWN_ATTACKS[1 - enemy_offset // 6, king_sq] & pieces[enemy_offset] & keep:
+        return False
+    if KNIGHT_ATTACKS[king_sq] & pieces[enemy_offset + 1] & keep:
+        return False
+    if KING_ATTACKS[king_sq] & pieces[enemy_offset + 5] & keep:
+        return False
+    if bishop_attacks(king_sq, after) & (pieces[enemy_offset + 2] | pieces[enemy_offset + 4]) & keep:
+        return False
+    if rook_attacks(king_sq, after) & (pieces[enemy_offset + 3] | pieces[enemy_offset + 4]) & keep:
+        return False
+    return True
+
+
+@njit(cache=True)
+def has_legal_noncastle_move(pieces, occupancy, state):
+    """Early-exit legal move existence probe; castling handled by caller.
+
+    Promotions need only one occupancy test: all four choices block the
+    same squares and remove the same enemy piece. No buffers are written.
+    """
+    side = state[SIDE]
+    offset = side * 6
+    enemy_offset = (1 - side) * 6
+    king = pieces[offset + 5]
+    if king == 0:
+        return False
+    king_sq = _lsb(king)
+    occupied = occupancy[C.BOTH]
+    enemy_king = pieces[enemy_offset + 5]
+    enemy = occupancy[1 - side] & ~enemy_king
+    forbidden = occupancy[side] | enemy_king
+    up = 8 if side == C.WHITE else -8
+    start_rank = 1 if side == C.WHITE else 6
+    ep = state[EN_PASSANT]
+    ep_valid = False
+    if 0 <= ep < 64:
+        cap = ep - up
+        if 0 <= cap < 64:
+            ep_valid = bool(pieces[enemy_offset] & (np.uint64(1) << cap))
+    pawns = pieces[offset]
+    while pawns:
+        fr = _lsb(pawns)
+        pawns &= pawns - np.uint64(1)
+        to = fr + up
+        if 0 <= to < 64 and not (occupied & (np.uint64(1) << to)):
+            if _legal_target(pieces, occupied, enemy_offset, king_sq, fr, to, to):
+                return True
+            if fr >> 3 == start_rank:
+                to2 = fr + 2 * up
+                if not (occupied & (np.uint64(1) << to2)):
+                    if _legal_target(pieces, occupied, enemy_offset, king_sq, fr, to2, to2):
+                        return True
+        targets = PAWN_ATTACKS[side, fr] & enemy
+        while targets:
+            to = _lsb(targets)
+            targets &= targets - np.uint64(1)
+            if _legal_target(pieces, occupied, enemy_offset, king_sq, fr, to, to):
+                return True
+        if ep_valid and (PAWN_ATTACKS[side, fr] & (np.uint64(1) << ep)) and not (occupied & (np.uint64(1) << ep)):
+            if _legal_target(pieces, occupied, enemy_offset, king_sq, fr, ep, ep - up):
+                return True
+    for kind in range(1, 6):
+        bb = pieces[offset + kind]
+        while bb:
+            fr = _lsb(bb)
+            bb &= bb - np.uint64(1)
+            if kind == 1:
+                targets = KNIGHT_ATTACKS[fr]
+            elif kind == 2:
+                targets = bishop_attacks(fr, occupied)
+            elif kind == 3:
+                targets = rook_attacks(fr, occupied)
+            elif kind == 4:
+                targets = queen_attacks(fr, occupied)
+            else:
+                targets = KING_ATTACKS[fr]
+            targets &= ~forbidden
+            while targets:
+                to = _lsb(targets)
+                targets &= targets - np.uint64(1)
+                dest_king = to if kind == 5 else king_sq
+                if _legal_target(pieces, occupied, enemy_offset, dest_king, fr, to, to):
+                    return True
+    return False
