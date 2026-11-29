@@ -50,3 +50,5 @@ test_suite/results/match/*
 # Generated benchmark results
 benchmarks/results.csv
 benchmarks/results/
+# Generated match results
+games/
