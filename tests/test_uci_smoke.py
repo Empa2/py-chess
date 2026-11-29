@@ -1,7 +1,7 @@
 """Run from project root: python -m unittest tests.test_uci_smoke (or pytest)."""
 import unittest
 from engine.board import START_FEN
-from engine.uci import apply_uci_moves, parse_position, parse_go
+from uci import apply_uci_moves, parse_position, parse_go
 
 
 class UCITests(unittest.TestCase):

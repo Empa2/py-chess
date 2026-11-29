@@ -1,6 +1,6 @@
 """UCI adapter for the current Numba NNUE engine.
 
-Run: python -m engine.uci
+Run: py uci.py
 Only UCI messages are written to stdout. Diagnostics go to stderr.
 """
 from __future__ import annotations
@@ -11,15 +11,15 @@ from pathlib import Path
 
 import numpy as np
 
-from .board import START_FEN, SIDE, board_to_fen, load_fen
-from .constants import WHITE
-from .make_move import make_move, unmake_move
-from .movegen import generate_moves
-from .search import MAX_PLY, MATE_SCORE, move_to_uci, search
+from engine.board import START_FEN, SIDE, board_to_fen, load_fen
+from engine.constants import WHITE
+from engine.make_move import make_move, unmake_move
+from engine.movegen import generate_moves
+from engine.search import MAX_PLY, MATE_SCORE, move_to_uci, search
 
 
-ENGINE_NAME = "PyChess NNUE v1"
-AUTHOR = "PyChess"
+ENGINE_NAME = "PyChess NNUE v7"
+AUTHOR = "Empa2"
 MAX_MOVES = 256
 
 
@@ -116,7 +116,11 @@ def parse_go(command: str, fen: str):
 class UCIEngine:
     def __init__(self):
         self.fen = START_FEN
-        self.net = str(Path(__file__).resolve().parents[1] / "nets" / "nnue_128_v1.bin")
+        self.net = str(
+    Path(__file__).resolve().parent
+    / "nets"
+    / "nnue_128_v1.bin"
+)
         self.hash_mb = 32
         self.stop_flag = None
         self.thread = None
@@ -195,11 +199,16 @@ class UCIEngine:
             send("option name NNUEFile type string default nets/nnue_128_v1.bin")
             send("uciok")
         elif op == "isready":
-            # Compile JIT functions before Cute Chess starts the chess clock.
             if not self.warmed_up:
-                search(fen=START_FEN, net_path=self.net, max_depth=1,
-                       tt_mb=1, verbose=False)
+                search(
+                    fen=START_FEN,
+                    net_path=self.net,
+                    max_depth=1,
+                    tt_mb=1,
+                    verbose=False
+                )
                 self.warmed_up = True
+
             send("readyok")
         elif op == "setoption":
             # UCI options may contain spaces in their values.
