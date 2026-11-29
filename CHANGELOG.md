@@ -2,7 +2,7 @@
 
 This document records engine generations, important experiments and maintenance changes. Version numbers refer to development generations or Git tags where available. Experimental variants are not necessarily separate releases. Historical results are retained for context and are not proof of Elo improvements.
 
-## Unreleased — V15.0.1 maintenance
+## V15.0.1 — Project maintenance
 
 ### Added
 - Pinned runtime requirements (NumPy 2.5.2, Numba 0.68.1, llvmlite 0.50.0) and development requirements (pytest 9.1.1).
