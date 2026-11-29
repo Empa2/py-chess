@@ -203,6 +203,26 @@ def _next_tactical(moves, slots, ply, first, count, pieces, state, killers, hist
     return moves[ply, first]
 
 
+@njit(inline="always")
+def _next_tactical_see(moves, scores, ply, first, count, pieces, state):
+    """Order all tactical moves by SEE; never discard negative scores."""
+    if first == 0:
+        # Reuse the generator's virtual-slot buffer for cached SEE scores.
+        for j in range(count):
+            scores[ply, j] = see(pieces, state, moves[ply, j])
+    best = first
+    for j in range(first + 1, count):
+        if scores[ply, j] > scores[ply, best]:
+            best = j
+    tmp = moves[ply, first]
+    moves[ply, first] = moves[ply, best]
+    moves[ply, best] = tmp
+    cached = scores[ply, first]
+    scores[ply, first] = scores[ply, best]
+    scores[ply, best] = cached
+    return moves[ply, first]
+
+
 # -----------------------------------------------------------------------------
 # Incremental NNUE: transfer the current accumulator to the child ply
 # -----------------------------------------------------------------------------
@@ -336,14 +356,14 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
     if check:
         count = generate_moves(pieces, occupancy, state, moves[ply])
     else:
-        # No SEE in qsearch: reuse its per-ply buffer for virtual slots.
+        # V12.1: generator writes virtual slots; SEE picker overwrites them.
         count = generate_tactical_moves(pieces, occupancy, state, moves[ply], see_cache[ply])
     legal_any = False
     for i in range(count):
         if check:
             move = _next_move(moves, ply, i, count, pieces, state, 0, killers, False, history, see_cache)
         else:
-            move = _next_tactical(moves, see_cache, ply, i, count, pieces, state, killers, history)
+            move = _next_tactical_see(moves, see_cache, ply, i, count, pieces, state)
         tactical = M.is_capture(move) or M.is_promotion(move)
         # Capture value must be recorded before make_move removes the victim.
         # En passant captures a pawn off the target square.
