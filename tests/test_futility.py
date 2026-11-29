@@ -19,7 +19,7 @@ def probe(fen=START_FEN, depth=1, margin=150, enabled=True, full_window=False, b
     acc=np.empty((MAX_PLY+1,2,HIDDEN),np.int32); refresh_accumulators(p,ft,bias,acc[1]); initial_acc=acc[1].copy()
     ev=int(evaluate_accumulators(acc[1],s[0],out,out_bias)); beta=ev+beta_shift; alpha=beta-(100 if full_window else 1)
     raw=create_stats(); checks=(ALL_CHECKS & ~CHECK_NMP) | (CHECK_FP if enabled else 0)
-    score=_negamax(p,o,s,depth,1,alpha,beta,moves,undo,undo_hash,key,hashes,acc,ft,out,out_bias,create_tt(1),raw,np.zeros(1,np.int32),np.zeros((MAX_PLY,2),np.uint16),np.zeros((2,64,64),np.int32),np.zeros((MAX_PLY,MAX_MOVES),np.uint16),np.empty((MAX_PLY,MAX_MOVES),np.int32),0,checks,allow_null,-100,120,3,margin,1)
+    score=_negamax(p,o,s,depth,1,alpha,beta,moves,undo,undo_hash,key,hashes,acc,ft,out,out_bias,create_tt(1),raw,np.zeros(1,np.int32),np.zeros((MAX_PLY,2),np.uint16),np.zeros((2,64,64),np.int32),np.zeros((MAX_PLY,MAX_MOVES),np.uint16),np.empty((MAX_PLY,MAX_MOVES),np.int32),0,checks,allow_null,-100,120,3,(margin << 2) | 1)
     assert all(np.array_equal(a,b) for a,b in zip((p,o,s),original)); assert key[0]==initial_key; assert np.array_equal(acc[1],initial_acc)
     return score,beta,get_stats(raw)
 

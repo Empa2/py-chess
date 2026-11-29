@@ -81,6 +81,8 @@ CHECK_RFP = 256
 CHECK_FP = 512
 FUTILITY_MARGIN = 150
 FUTILITY_MAX_DEPTH = 1
+# Two low bits hold depth (1..3); remaining bits hold margin (0..10000).
+FUTILITY_CONFIG = (FUTILITY_MARGIN << 2) | FUTILITY_MAX_DEPTH
 RFP_MARGIN = 120
 RFP_MAX_DEPTH = 3
 SEE_PRUNING_MARGIN = -100
@@ -500,7 +502,7 @@ def _rfp_material_ok(pieces, occupancy):
 @njit(nogil=True)
 def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
              moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
-             out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, allow_null, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH):
+             out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, allow_null, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_config=FUTILITY_CONFIG):
     stats[NODES] += 1
     if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return 0
@@ -623,7 +625,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     ply + 1, -beta, -beta + 1,
                     moves, undo, undo_hash, hash_key, hashes, acc, ft, out,
                     out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset,
-                    checks & ~(CHECK_REPETITION | CHECK_RFP | CHECK_FP), False, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth,
+                    checks & ~(CHECK_REPETITION | CHECK_RFP | CHECK_FP), False, see_margin, rfp_margin, rfp_max_depth, futility_config,
                 )
                 # Restore even when stop was requested.
                 state[SIDE] = old_side
@@ -641,7 +643,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                             beta - 1, beta,
                             moves, undo, undo_hash, hash_key, hashes, acc, ft,
                             out, out_bias, tt, stats, stop_flag, killers,
-                            history, quiet_tried, see_cache, offset, checks & ~(CHECK_RFP | CHECK_FP), False, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth,
+                            history, quiet_tried, see_cache, offset, checks & ~(CHECK_RFP | CHECK_FP), False, see_margin, rfp_margin, rfp_max_depth, futility_config,
                         )
                         if stop_flag[0]:
                             return 0
@@ -659,7 +661,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
     fp_node = False
     fp_pruned_any = False
     if ((checks & CHECK_FP) and allow_null and ply > 0 and not check
-            and not claimable and 1 <= depth <= futility_max_depth
+            and not claimable and 1 <= depth <= (futility_config & 3)
             and beta - alpha == 1 and alpha >= 0 and state[HALFMOVE] < 99 - depth
             and -MATE_SCORE + MAX_PLY < alpha <= beta < MATE_SCORE - MAX_PLY
             and _rfp_material_ok(pieces, occupancy)):
@@ -667,7 +669,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         if not static_eval_known:
             static_eval = evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
             stats[EVAL_CALLS] += 1
-        fp_node = static_eval + futility_margin * depth <= alpha
+        fp_node = static_eval + (futility_config >> 2) * depth <= alpha
 
     # Explore pseudolegal moves, undoing even moves found illegal.
     count = generate_moves(pieces, occupancy, state, moves[ply])
@@ -711,7 +713,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 score = -_negamax(
                     pieces, occupancy, state, depth - 1, ply + 1,
                     -beta, -alpha, moves, undo, undo_hash,
-                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth,
+                    hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config,
                 )
             else:
                 # V8.1: optional dynamic LMR on late quiet moves in PVS.
@@ -771,7 +773,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                         depth - 1 - reduction, ply + 1,
                         -alpha - 1, -alpha, moves, undo, undo_hash,
                         hash_key, hashes, acc, ft, out, out_bias, tt,
-                        stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth,
+                        stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config,
                     )
                     if not stop_flag[0]:
                         if score <= alpha:
@@ -784,7 +786,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                                 pieces, occupancy, state, depth - 1, ply + 1,
                                 -alpha - 1, -alpha, moves, undo, undo_hash,
                                 hash_key, hashes, acc, ft, out, out_bias, tt,
-                                stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth,
+                                stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config,
                             )
                             if not stop_flag[0]:
                                 if score >= beta:
@@ -796,7 +798,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -alpha - 1, -alpha, moves, undo, undo_hash,
                         hash_key, hashes, acc, ft, out, out_bias, tt,
-                        stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth,
+                        stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config,
                     )
                 # PVS full-window re-search only after a full-depth null window.
                 if not stop_flag[0] and alpha < score < beta:
@@ -804,7 +806,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     score = -_negamax(
                         pieces, occupancy, state, depth - 1, ply + 1,
                         -beta, -alpha, moves, undo, undo_hash,
-                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth,
+                        hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config,
                     )
             if score > best:
                 best, best_move = score, int(move)
@@ -877,7 +879,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
-          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH):
+          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_config=FUTILITY_CONFIG):
     automatic, claimable = _draw_info(pieces, state, hashes, offset, 0, checks)
     if automatic:
         if in_check(state[SIDE], pieces, occupancy[BOTH]) and not _has_legal_move(
@@ -903,17 +905,17 @@ def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
             if legal_count == 1:
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -beta, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config)
             else:
                 stats[PVS_NULL_WINDOW_SEARCHES] += 1
                 score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                   -alpha - 1, -alpha, moves, undo, undo_hash,
-                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth)
+                                  hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config)
                 if not stop_flag[0] and alpha < score < beta:
                     stats[PVS_RESEARCHES] += 1
                     score = -_negamax(pieces, occupancy, state, depth - 1, 1,
                                       -beta, -alpha, moves, undo, undo_hash,
-                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth)
+                                      hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config)
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
@@ -979,7 +981,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         raise ValueError("futility_margin must be an integer in [0, 10000]")
     if not 1 <= futility_max_depth <= 3 or int(futility_max_depth) != futility_max_depth:
         raise ValueError("futility_max_depth must be an integer in [1, 3]")
-    futility_margin, futility_max_depth = int(futility_margin), int(futility_max_depth)
+    futility_config = (int(futility_margin) << 2) | int(futility_max_depth)
     # UCI passes a shared int32[1] stop flag; default is never stopped.
     if stop_flag is None:
         stop_flag = np.zeros(1, dtype=np.int32)
@@ -1057,7 +1059,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             mv, score = _root(
                 pieces, occupancy, state, depth, alpha, beta, moves, undo,
                 undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
-                stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin, rfp_margin, rfp_max_depth, futility_margin, futility_max_depth,
+                stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin, rfp_margin, rfp_max_depth, futility_config,
             )
             if stop_flag[0]:
                 break
