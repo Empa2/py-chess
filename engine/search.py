@@ -679,8 +679,11 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
     quiet_count = 0  # Previously searched legal quiet moves at this node.
     best = 0 if claimable else -INF
     best_move = 0
+    # V15.2c: node-invariant LMR eligibility and immutable move properties.
+    lmr_enabled = (checks & CHECK_LMR) != 0 and depth >= LMR_MIN_DEPTH
     for i in range(count):
         move = _next_move(moves, ply, i, count, pieces, state, tt_move, killers, True, history, see_cache)
+        quiet = not M.is_capture(move) and not M.is_promotion(move)
         legal = make_move_hashed(
             pieces, occupancy, state, move,
             undo, undo_hash, hash_key, ply,
@@ -688,9 +691,8 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
         if legal:
             legal_count += 1
             if (fp_node and legal_count > 1 and best > -MATE_SCORE + MAX_PLY
-                    and not M.is_capture(move) and not M.is_promotion(move)
-                    and M.move_flag(move) != M.KING_CASTLE
-                    and M.move_flag(move) != M.QUEEN_CASTLE
+                    and quiet
+                    and not M.is_castling(move)
                     and int(move) != tt_move
                     and int(move) != int(killers[ply, 0])
                     and int(move) != int(killers[ply, 1])):
@@ -723,13 +725,11 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 # Do not reduce checks, checking moves, promotions, captures,
                 # TT moves, or killer moves. A reduced fail-low is accepted.
                 # Dynamic mode uses 1 ply normally; 2 only at deeper/later nodes.
+                lmr_eligible = lmr_enabled and legal_count >= LMR_MIN_MOVES
                 late_quiet = (
-                    (checks & CHECK_LMR) != 0
-                    and depth >= LMR_MIN_DEPTH
-                    and legal_count >= LMR_MIN_MOVES
+                    lmr_eligible
                     and not check
-                    and not M.is_capture(move)
-                    and not M.is_promotion(move)
+                    and quiet
                     and int(move) != tt_move
                     and int(move) != int(killers[ply, 0])
                     and int(move) != int(killers[ply, 1])
@@ -737,12 +737,12 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 )
                 # Count late moves examined for LMR. Classify each skipped
                 # candidate by its first exclusion reason (exclusive buckets).
-                if (checks & CHECK_LMR) != 0 and depth >= LMR_MIN_DEPTH and legal_count >= LMR_MIN_MOVES:
+                if lmr_eligible:
                     stats[LMR_ELIGIBLE] += 1
                     if not late_quiet:
                         if check:
                             stats[LMR_SKIPPED_CHECK] += 1
-                        elif M.is_capture(move) or M.is_promotion(move):
+                        elif not quiet:
                             stats[LMR_SKIPPED_TACTICAL] += 1
                         elif (int(move) == tt_move or int(move) == int(killers[ply, 0])
                               or int(move) == int(killers[ply, 1])):
@@ -814,7 +814,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                 alpha = score
         # Remember only legal, actually searched quiet moves. Illegal pseudo-
         # legal moves, captures and promotions never receive a history malus.
-        if legal and alpha < beta and not M.is_capture(move) and not M.is_promotion(move):
+        if legal and alpha < beta and quiet:
             quiet_tried[ply, quiet_count] = move
             quiet_count += 1
         unmake_move_hashed(
@@ -828,14 +828,13 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
             if legal_count == 1:
                 stats[FIRST_MOVE_CUTOFFS] += 1
             # Count existing move-ordering categories BEFORE updating killers/history.
-            if not M.is_capture(move) and not M.is_promotion(move):
+            if quiet:
                 stats[QUIET_BETA_CUTOFFS] += 1
                 if int(move) == int(killers[ply, 0]) or int(move) == int(killers[ply, 1]):
                     stats[KILLER_BETA_CUTOFFS] += 1
                 elif history[state[SIDE], M.move_source(move), M.move_target(move)] > 0:
                     stats[HISTORY_BETA_CUTOFFS] += 1
-            # Retain two most recent distinct quiet cutoff moves for this ply.
-            if not M.is_capture(move) and not M.is_promotion(move):
+                # Retain two most recent distinct quiet cutoff moves for this ply.
                 if int(killers[ply, 0]) != int(move):
                     killers[ply, 1] = killers[ply, 0]
                     killers[ply, 0] = move
@@ -860,7 +859,7 @@ def _negamax(pieces, occupancy, state, depth, ply, alpha, beta,
                     )
             break
     if not legal_count:
-        return -MATE_SCORE + ply if in_check(state[SIDE], pieces, occupancy[BOTH]) else 0
+        return -MATE_SCORE + ply if check else 0
     # Do not cache a selective fail-low as a full-depth TT bound.
     if fp_pruned_any and best <= alpha_orig:
         return alpha_orig
