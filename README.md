@@ -157,6 +157,8 @@ pyproject.toml          Development tool configuration
 
 The recursive search functions and root entry point currently do not use persistent Numba caching because earlier experiments encountered unresolved LLVM symbols when loading cached code. Investigating this issue, including possible iterative search alternatives, is planned. Further search heuristics, NNUE training, larger match experiments and automated testing are also planned.
 
+See [ROADMAP.md](ROADMAP.md) for the development plan. Automated regression tests are configured in `.github/workflows/ci.yml`; the workflow runs on Windows for pushes and pull requests to `main`. Hosted CI is not used for performance comparisons.
+
 ## License
 
 A project license has not yet been selected. No open-source license is implied by repository visibility. Third-party dependencies, training tools and any externally sourced data or model files retain their respective terms.

@@ -9,7 +9,8 @@ This document records engine generations, important experiments and maintenance 
 - Python 3.14.7 version marker and pytest/Ruff configuration in `pyproject.toml`.
 - Named benchmarks via `--name`, automatic CSV output paths and overwrite warnings.
 - Generalized benchmark comparisons with optional baseline/candidate names, NPS, speedup, deterministic statistics and consistency checks.
-- README and changelog documentation.
+- README, changelog and development roadmap documentation.
+- Windows GitHub Actions workflow for dependency checks and regression tests.
 
 ### Changed
 - Portable Windows launcher with optional local virtual environment support and Python 3.14 fallback.
