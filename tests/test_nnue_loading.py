@@ -1,10 +1,10 @@
+from pathlib import Path
+
 from engine.nnue import load_nnue
 
+
 def test_nnue_loading():
-    path = (
-        r"C:\Users\Emil\Desktop\py-chess\bullet"
-        r"\checkpoints\nnue_128_v1-10\quantised.bin"
-    )
+    path = Path(__file__).resolve().parents[1] / "nets" / "nnue_128_v1.bin"
 
     l0w, l0b, l1w, l1b = load_nnue(path)
 
