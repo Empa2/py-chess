@@ -1,3 +1,12 @@
 @echo off
+setlocal
+
 cd /d "%~dp0"
-"C:\Users\Emil\AppData\Local\Python\pythoncore-3.14-64\python.exe" -u uci.py
+
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" -u uci.py %*
+) else (
+    py -3.14 -u uci.py %*
+)
+
+exit /b %errorlevel%
