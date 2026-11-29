@@ -1628,22 +1628,27 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
             nstack[frame, 7] = claimable
             nstack[frame, 8] = alpha_orig
             nstack[frame, 9] = tt_move
-            nstack[frame, 10] = static_eval_known
-            nstack[frame, 11] = static_eval
-            nstack[frame, 12] = fp_node
-            nstack[frame, 13] = fp_pruned_any
-            nstack[frame, 14] = count
-            nstack[frame, 15] = legal_count
-            nstack[frame, 16] = quiet_count
-            nstack[frame, 17] = best
-            nstack[frame, 18] = best_move
-            nstack[frame, 19] = i
-            nstack[frame, 20] = move
-            nstack[frame, 21] = quiet
-            nstack[frame, 22] = old_side
-            nstack[frame, 23] = old_ep
             nstack[frame, 24] = resume
-            nkeys[frame] = old_key
+            if resume == N_AFTER_NULL or resume == N_AFTER_VERIFY:
+                # N_SETUP initializes the move-loop fields after NMP.
+                nstack[frame, 10] = static_eval_known
+                nstack[frame, 11] = static_eval
+                if resume == N_AFTER_NULL:
+                    nstack[frame, 22] = old_side
+                    nstack[frame, 23] = old_ep
+                    nkeys[frame] = old_key
+            else:
+                # Ordinary move continuations never return to N_SETUP.
+                nstack[frame, 12] = fp_node
+                nstack[frame, 13] = fp_pruned_any
+                nstack[frame, 14] = count
+                nstack[frame, 15] = legal_count
+                nstack[frame, 16] = quiet_count
+                nstack[frame, 17] = best
+                nstack[frame, 18] = best_move
+                nstack[frame, 19] = i
+                nstack[frame, 20] = move
+                nstack[frame, 21] = quiet
             frame += 1
             depth, ply = child_depth, child_ply
             alpha, beta = child_alpha, child_beta
@@ -1664,27 +1669,27 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
             claimable = nstack[frame, 7]
             alpha_orig = nstack[frame, 8]
             tt_move = nstack[frame, 9]
-            static_eval_known = nstack[frame, 10]
-            static_eval = nstack[frame, 11]
-            fp_node = nstack[frame, 12]
-            fp_pruned_any = nstack[frame, 13]
-            count = nstack[frame, 14]
-            legal_count = nstack[frame, 15]
-            quiet_count = nstack[frame, 16]
-            best = nstack[frame, 17]
-            best_move = nstack[frame, 18]
-            # Node-invariant eligibility: depth and checks have been restored.
-            lmr_enabled = (checks & CHECK_LMR) != 0 and depth >= LMR_MIN_DEPTH
-            i = nstack[frame, 19]
-            move = nstack[frame, 20]
-            quiet = nstack[frame, 21]
-            # Ordinary move continuations only push after a legal move.
-            # Null/verification continuations never consume this value.
-            legal = True
-            old_side = nstack[frame, 22]
-            old_ep = nstack[frame, 23]
-            old_key = nkeys[frame]
             phase = nstack[frame, 24]
+            if phase == N_AFTER_NULL or phase == N_AFTER_VERIFY:
+                static_eval_known = nstack[frame, 10]
+                static_eval = nstack[frame, 11]
+                if phase == N_AFTER_NULL:
+                    old_side = nstack[frame, 22]
+                    old_ep = nstack[frame, 23]
+                    old_key = nkeys[frame]
+            else:
+                fp_node = nstack[frame, 12]
+                fp_pruned_any = nstack[frame, 13]
+                count = nstack[frame, 14]
+                legal_count = nstack[frame, 15]
+                quiet_count = nstack[frame, 16]
+                best = nstack[frame, 17]
+                best_move = nstack[frame, 18]
+                i = nstack[frame, 19]
+                move = nstack[frame, 20]
+                quiet = nstack[frame, 21]
+                legal = True
+                lmr_enabled = (checks & CHECK_LMR) != 0 and depth >= LMR_MIN_DEPTH
             continue
 
 
