@@ -161,6 +161,7 @@ def run_benchmark(
     use_nmp: bool = True,
     use_lmr: bool = True,
     dynamic_lmr: bool = True,
+    use_see_pruning: bool = True,
 ) -> list[dict]:
 
     net_path = str(net) if net is not None else None
@@ -177,6 +178,7 @@ def run_benchmark(
         tt_mb=1,
         verbose=False,
         use_delta=use_delta,
+        use_see_pruning=use_see_pruning,
         use_nmp=use_nmp,
         use_lmr=use_lmr,
         dynamic_lmr=dynamic_lmr,
@@ -196,6 +198,7 @@ def run_benchmark(
                 tt_mb=tt_mb,
                 verbose=False,
                 use_delta=use_delta,
+                use_see_pruning=use_see_pruning,
                 use_nmp=use_nmp,
                 use_lmr=use_lmr,
                 dynamic_lmr=dynamic_lmr,
@@ -267,6 +270,11 @@ def print_summary(rows):
         "q_delta_margin_fail",
         "q_delta_check_exempt",
         "q_delta_pruned",
+        "q_see_eligible",
+        "q_see_below",
+        "q_see_check_exempt",
+        "q_see_endgame_exempt",
+        "q_see_pruned",
         "nmp_attempts",
         "nmp_skipped_material",
         "nmp_skipped_static",
@@ -375,6 +383,12 @@ def print_summary(rows):
     print(f"Below delta bound:       {totals['q_delta_margin_fail']:,}")
     print(f"Checking captures kept:  {totals['q_delta_check_exempt']:,}")
     print(f"Captures pruned:         {totals['q_delta_pruned']:,}")
+    print("\nSEE-pruning statistics:")
+    print(f"Eligible legal captures: {totals['q_see_eligible']:,}")
+    print(f"Below SEE threshold: {totals['q_see_below']:,}")
+    print(f"Checking captures kept: {totals['q_see_check_exempt']:,}")
+    print(f"Endgame captures kept: {totals['q_see_endgame_exempt']:,}")
+    print(f"SEE captures pruned: {totals['q_see_pruned']:,}")
     print("\nNull-move pruning statistics:")
     print(f"NMP attempts:           {totals['nmp_attempts']:,}")
     print(f"Skipped (low material): {totals['nmp_skipped_material']:,}")
@@ -419,6 +433,7 @@ def main():
     ap.add_argument("--net", type=Path, default=None)
     ap.add_argument("--tt-mb", type=float, default=32)
     ap.add_argument("--no-delta", action="store_true", help="Disable delta pruning")
+    ap.add_argument("--no-see-pruning", action="store_true", help="Disable quiescence SEE pruning")
     ap.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     ap.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
     ap.add_argument("--static-lmr", action="store_true", help="Original V8 fixed 1-ply LMR baseline")
@@ -449,6 +464,7 @@ def main():
         args.net,
         args.tt_mb,
         use_delta=not args.no_delta,
+        use_see_pruning=not args.no_see_pruning,
         use_nmp=not args.no_nmp,
         use_lmr=not args.no_lmr,
         dynamic_lmr=not args.static_lmr,

@@ -48,7 +48,12 @@ LMR_SKIPPED_TACTICAL = 38
 LMR_SKIPPED_PRIORITY = 39
 LMR_REDUCTION_1 = 40
 LMR_REDUCTION_2 = 41
-STATS_COUNT = 42
+Q_SEE_ELIGIBLE = 42
+Q_SEE_BELOW = 43
+Q_SEE_CHECK_EXEMPT = 44
+Q_SEE_ENDGAME_EXEMPT = 45
+Q_SEE_PRUNED = 46
+STATS_COUNT = 47
 
 
 @dataclass
@@ -96,6 +101,11 @@ class SearchStats:
     lmr_skipped_priority: int = 0
     lmr_reduction_1: int = 0
     lmr_reduction_2: int = 0
+    q_see_eligible: int = 0
+    q_see_below: int = 0
+    q_see_check_exempt: int = 0
+    q_see_endgame_exempt: int = 0
+    q_see_pruned: int = 0
     depth: int = 0
     elapsed: float = 0.0
     nps: int = 0
@@ -183,6 +193,11 @@ def get_stats(raw, depth=0, elapsed=0.0):
         lmr_skipped_priority=int(raw[LMR_SKIPPED_PRIORITY]),
         lmr_reduction_1=int(raw[LMR_REDUCTION_1]),
         lmr_reduction_2=int(raw[LMR_REDUCTION_2]),
+        q_see_eligible=int(raw[Q_SEE_ELIGIBLE]),
+        q_see_below=int(raw[Q_SEE_BELOW]),
+        q_see_check_exempt=int(raw[Q_SEE_CHECK_EXEMPT]),
+        q_see_endgame_exempt=int(raw[Q_SEE_ENDGAME_EXEMPT]),
+        q_see_pruned=int(raw[Q_SEE_PRUNED]),
         depth=int(depth),
         elapsed=elapsed,
         nps=int((int(raw[NODES]) + int(raw[QNODES])) / elapsed) if elapsed > 0 else 0,

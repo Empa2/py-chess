@@ -39,6 +39,7 @@ from .search_stats import (
     LMR_RESEARCH_FAIL_HIGH, LMR_RESEARCH_REJECTS, LMR_SKIPPED_CHECK,
     LMR_SKIPPED_TACTICAL, LMR_SKIPPED_PRIORITY,
     LMR_REDUCTION_1, LMR_REDUCTION_2,
+    Q_SEE_ELIGIBLE, Q_SEE_BELOW, Q_SEE_CHECK_EXEMPT, Q_SEE_ENDGAME_EXEMPT, Q_SEE_PRUNED,
     create_stats, get_stats,
 )
 from .tt import (
@@ -73,6 +74,9 @@ CHECK_DELTA = 8
 CHECK_NMP = 16
 CHECK_LMR = 32
 CHECK_LMR_DYNAMIC = 64  # Internal switch; no effect unless CHECK_LMR is enabled.
+CHECK_SEE = 128
+SEE_PRUNING_MARGIN = -200
+SEE_ENDGAME_MAX_PIECES = 8
 LMR_MIN_DEPTH = 3
 LMR_MIN_MOVES = 4  # Reduce starting with the fourth legal move.
 LMR_REDUCTION = 1  # Static V8 baseline.
@@ -84,7 +88,7 @@ NMP_MIN_DEPTH = 3
 NMP_VERIFY_DEPTH = 6
 NMP_ENDGAME_GUARD = True  # Skip NMP if either side has at most 1 rook + 1 minor and no queen.
 DELTA_MARGIN = 200  # Centipawns. Experimental; adjust only after benchmarking.
-ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE | CHECK_DELTA | CHECK_NMP | CHECK_LMR
+ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE | CHECK_DELTA | CHECK_NMP | CHECK_LMR | CHECK_SEE
 
 
 
@@ -372,6 +376,16 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
         # En passant captures a pawn off the target square.
         delta_eligible = (not check and (checks & CHECK_DELTA) != 0
                           and M.is_capture(move) and not M.is_promotion(move))
+        # V13.1: keep special moves and mate-score windows intact.
+        see_eligible = (not check and (checks & CHECK_SEE) != 0
+                        and M.is_capture(move) and not M.is_promotion(move)
+                        and M.move_flag(move) != M.EN_PASSANT
+                        and alpha > -MATE_SCORE + MAX_PLY
+                        and beta < MATE_SCORE - MAX_PLY)
+        exchange = 0
+        if see_eligible:
+            exchange = (see(pieces, state, move) if count == 1
+                        else see_cache[ply, i])
         victim_value = 0
         if delta_eligible:
             if M.move_flag(move) == M.EN_PASSANT:
@@ -401,6 +415,25 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                             return 0
                         continue
                     stats[Q_DELTA_CHECK_EXEMPT] += 1
+            # Delta pruning gets first refusal. Count only legal captures
+            # that survived the existing delta test.
+            if see_eligible:
+                stats[Q_SEE_ELIGIBLE] += 1
+                if exchange < SEE_PRUNING_MARGIN:
+                    stats[Q_SEE_BELOW] += 1
+                    # One piece was captured: <= 7 remaining means <= 8
+                    # before the move. Keep low-material endgames intact.
+                    if pop_count(occupancy[BOTH]) <= SEE_ENDGAME_MAX_PIECES - 1:
+                        stats[Q_SEE_ENDGAME_EXEMPT] += 1
+                    elif in_check(state[SIDE], pieces, occupancy[BOTH]):
+                        stats[Q_SEE_CHECK_EXEMPT] += 1
+                    else:
+                        stats[Q_SEE_PRUNED] += 1
+                        unmake_move_hashed(pieces, occupancy, state, move,
+                                           undo, undo_hash, hash_key, ply)
+                        if stop_flag[0]:
+                            return 0
+                        continue
             if check or tactical:
                 _advance_nnue(acc, ply, ft, pieces, state, move, undo)
                 hashes[offset + ply + 1] = hash_key[0]
@@ -834,12 +867,13 @@ def move_to_uci(move):
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            stop_flag=None, on_depth=None, position_history=None,
            check_material=True, check_repetition=True, check_stalemate=True,
-           use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False):
+           use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
     checks = ((CHECK_MATERIAL if check_material else 0)
               | (CHECK_REPETITION if check_repetition else 0)
               | (CHECK_STALEMATE if check_stalemate else 0)
               | (CHECK_DELTA if use_delta else 0)
+              | (CHECK_SEE if use_see_pruning else 0)
               | (CHECK_NMP if use_nmp else 0)
               | (CHECK_LMR if use_lmr else 0)
               | (CHECK_LMR_DYNAMIC if use_lmr and dynamic_lmr else 0))
@@ -974,6 +1008,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-repetition", action="store_true", help="PROFILE ONLY: skip repetition detection")
     parser.add_argument("--no-stalemate", action="store_true", help="PROFILE ONLY: skip quiescence stand-pat stalemate guard")
     parser.add_argument("--no-delta", action="store_true", help="Disable experimental quiescence delta pruning")
+    parser.add_argument("--no-see-pruning", action="store_true", help="Disable quiescence SEE pruning")
     parser.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     parser.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
     parser.add_argument("--static-lmr", action="store_true", help="Use original V8 fixed 1-ply LMR (default)")
@@ -984,4 +1019,5 @@ if __name__ == "__main__":
                  check_repetition=not args.no_repetition,
                  check_stalemate=not args.no_stalemate,
                  use_delta=not args.no_delta, use_nmp=not args.no_nmp,
+                 use_see_pruning=not args.no_see_pruning,
                  use_lmr=not args.no_lmr, dynamic_lmr=args.dynamic_lmr and not args.static_lmr))
