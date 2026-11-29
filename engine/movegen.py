@@ -11,7 +11,7 @@ from . import move as M
 from .attacks import KNIGHT_ATTACKS, KING_ATTACKS, PAWN_ATTACKS
 from .magic import rook_attacks, bishop_attacks, queen_attacks
 from .board import SIDE, CASTLING, EN_PASSANT
-from .bitboard import lsb as _lsb
+from .bitboard import lsb as _lsb, pop_count
 
 @njit(inline='always')
 def _put(moves, n, fr, to, flag):
@@ -51,40 +51,176 @@ def _piece_targets(piece_bb, kind, friendly, enemy, enemy_king, occupied, moves,
     return n
 
 @njit(inline='always')
-def _pawns(pawns, side, enemy, occupied, ep, moves, n):
-    up = 8 if side == C.WHITE else -8
-    start_rank = 1 if side == C.WHITE else 6
-    promo_rank = 7 if side == C.WHITE else 0
-    while pawns != 0:
-        fr = _lsb(pawns)
-        pawns &= pawns - np.uint64(1)
-        rank = fr >> 3
-        file = fr & 7
+def _tactical_promotions(moves, slots, n, slot, fr, to, capture):
+    for k in range(4):
+        slots[n + k] = slot + k
+    return _add_promotions(moves, n, fr, to, capture), slot + 4
+
+@njit(inline='always')
+def _tactical_pawns(pawns, side, enemy, occupied, ep, moves, slots):
+    n = 0
+    slot = 0
+    # V10.9: compute eligible source squares in parallel. Emit in the
+    # original per-pawn order to preserve selection-sort tie breaking.
+    empty = ~occupied
+    ep_mask = np.uint64(0)
+    if 0 <= ep < 64:
+        ep_mask = np.uint64(1) << np.uint64(ep)
+    capture_targets = enemy | ep_mask
+    if side == C.WHITE:
+        up = 8
+        promo_rank = 7
+        single = pawns & (empty >> np.uint64(8))
+        double = single & C.RANK_2 & (empty >> np.uint64(16))
+        left = pawns & C.NOT_A & (capture_targets >> np.uint64(7))
+        right = pawns & C.NOT_H & (capture_targets >> np.uint64(9))
+    else:
+        up = -8
+        promo_rank = 0
+        single = pawns & (empty << np.uint64(8))
+        double = single & C.RANK_7 & (empty << np.uint64(16))
+        left = pawns & C.NOT_A & (capture_targets << np.uint64(9))
+        right = pawns & C.NOT_H & (capture_targets << np.uint64(7))
+    active = single | left | right
+    while active != 0:
+        fr = _lsb(active)
+        bit = np.uint64(1) << np.uint64(fr)
+        active &= active - np.uint64(1)
         to = fr + up
-        if 0 <= to < 64 and (occupied & (np.uint64(1) << to)) == 0:
+        if single & bit:
+            if (to >> 3) == promo_rank:
+                n, slot = _tactical_promotions(moves, slots, n, slot, fr, to, False)
+            else:
+                slot += 1
+                if double & bit:
+                    slot += 1
+        if left & bit:
+            target = to - 1
+            if enemy & (np.uint64(1) << np.uint64(target)):
+                if (target >> 3) == promo_rank:
+                    n, slot = _tactical_promotions(moves, slots, n, slot, fr, target, True)
+                else:
+                    slots[n] = slot
+                    n = _put(moves, n, fr, target, M.CAPTURE)
+                    slot += 1
+            else:
+                slots[n] = slot
+                n = _put(moves, n, fr, target, M.EN_PASSANT)
+                slot += 1
+        if right & bit:
+            target = to + 1
+            if enemy & (np.uint64(1) << np.uint64(target)):
+                if (target >> 3) == promo_rank:
+                    n, slot = _tactical_promotions(moves, slots, n, slot, fr, target, True)
+                else:
+                    slots[n] = slot
+                    n = _put(moves, n, fr, target, M.CAPTURE)
+                    slot += 1
+            else:
+                slots[n] = slot
+                n = _put(moves, n, fr, target, M.EN_PASSANT)
+                slot += 1
+    return n, slot
+
+@njit(cache=True)
+def generate_tactical_moves(pieces, occupancy, state, moves, slots):
+    """Captures, en passant and all promotions, with original list indices.
+
+    Quiet targets are counted, not encoded. Original indices preserve the
+    tie-breaking of the full-list selection-sort in V10.9.
+    """
+    side = state[SIDE]
+    friendly = occupancy[side]
+    occupied = occupancy[C.BOTH]
+    enemy_king = pieces[C.BK if side == C.WHITE else C.WK]
+    enemy = occupancy[1-side] & ~enemy_king
+    offset = side * 6
+    ep = state[EN_PASSANT]
+    if ep != -1:
+        captured_sq = ep - 8 if side == C.WHITE else ep + 8
+        if not (pieces[(1-side)*6] & (np.uint64(1) << captured_sq)):
+            ep = -1
+    n, slot = _tactical_pawns(pieces[offset], side, enemy, occupied, ep, moves, slots)
+    for kind in range(1, 6):
+        bb = pieces[offset+kind]
+        while bb:
+            fr = _lsb(bb)
+            bb &= bb - np.uint64(1)
+            if kind == 1:
+                targets = KNIGHT_ATTACKS[fr]
+            elif kind == 2:
+                targets = bishop_attacks(fr, occupied)
+            elif kind == 3:
+                targets = rook_attacks(fr, occupied)
+            elif kind == 4:
+                targets = queen_attacks(fr, occupied)
+            else:
+                targets = KING_ATTACKS[fr]
+            targets &= ~(friendly | enemy_king)
+            captures = targets & enemy
+            while captures:
+                to = _lsb(captures)
+                captures &= captures - np.uint64(1)
+                bit = np.uint64(1) << to
+                slots[n] = slot + pop_count(targets & (bit - np.uint64(1)))
+                n = _put(moves, n, fr, to, M.CAPTURE)
+            slot += pop_count(targets)
+    return n
+
+
+@njit(inline='always')
+def _pawns(pawns, side, enemy, occupied, ep, moves, n):
+    # V10.9: compute eligible source squares in parallel. Emit in the
+    # original per-pawn order to preserve selection-sort tie breaking.
+    empty = ~occupied
+    ep_mask = np.uint64(0)
+    if 0 <= ep < 64:
+        ep_mask = np.uint64(1) << np.uint64(ep)
+    capture_targets = enemy | ep_mask
+    if side == C.WHITE:
+        up = 8
+        promo_rank = 7
+        single = pawns & (empty >> np.uint64(8))
+        double = single & C.RANK_2 & (empty >> np.uint64(16))
+        left = pawns & C.NOT_A & (capture_targets >> np.uint64(7))
+        right = pawns & C.NOT_H & (capture_targets >> np.uint64(9))
+    else:
+        up = -8
+        promo_rank = 0
+        single = pawns & (empty << np.uint64(8))
+        double = single & C.RANK_7 & (empty << np.uint64(16))
+        left = pawns & C.NOT_A & (capture_targets << np.uint64(9))
+        right = pawns & C.NOT_H & (capture_targets << np.uint64(7))
+    active = single | left | right
+    while active != 0:
+        fr = _lsb(active)
+        bit = np.uint64(1) << np.uint64(fr)
+        active &= active - np.uint64(1)
+        to = fr + up
+        if single & bit:
             if (to >> 3) == promo_rank:
                 n = _add_promotions(moves, n, fr, to, False)
             else:
                 n = _put(moves, n, fr, to, M.QUIET)
-                if rank == start_rank:
-                    to2 = fr + 2 * up
-                    if (occupied & (np.uint64(1) << to2)) == 0:
-                        n = _put(moves, n, fr, to2, M.DOUBLE_PUSH)
-        for df in (-1, 1):
-            ff = file + df
-            if not 0 <= ff < 8:
-                continue
-            target = fr + up + df
-            if not 0 <= target < 64:
-                continue
-            target_mask = np.uint64(1) << target
-            if enemy & target_mask:
+                if double & bit:
+                    n = _put(moves, n, fr, fr + 2 * up, M.DOUBLE_PUSH)
+        if left & bit:
+            target = to - 1
+            if enemy & (np.uint64(1) << np.uint64(target)):
                 if (target >> 3) == promo_rank:
                     n = _add_promotions(moves, n, fr, target, True)
                 else:
                     n = _put(moves, n, fr, target, M.CAPTURE)
-            elif target == ep:
-                # Confirm an opponent pawn exists on the captured square in caller.
+            else:
+                n = _put(moves, n, fr, target, M.EN_PASSANT)
+        if right & bit:
+            target = to + 1
+            if enemy & (np.uint64(1) << np.uint64(target)):
+                if (target >> 3) == promo_rank:
+                    n = _add_promotions(moves, n, fr, target, True)
+                else:
+                    n = _put(moves, n, fr, target, M.CAPTURE)
+            else:
                 n = _put(moves, n, fr, target, M.EN_PASSANT)
     return n
 

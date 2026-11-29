@@ -16,7 +16,7 @@ from .constants import WHITE, BOTH
 from .bitboard import pop_count
 from .see import see
 from . import move as M
-from .movegen import generate_moves, in_check, has_legal_noncastle_move
+from .movegen import generate_tactical_moves, generate_moves, in_check, has_legal_noncastle_move
 from .make_move import make_move, unmake_move
 from .zobrist import compute_hash, make_move_hashed, unmake_move_hashed
 from .nnue import HIDDEN, load_nnue, refresh_accumulators, evaluate_accumulators
@@ -178,6 +178,31 @@ def _next_move(moves, ply, first, count, pieces, state, tt_move, killers,
     return moves[ply, first]
 
 
+@njit(inline="always")
+def _next_tactical(moves, slots, ply, first, count, pieces, state, killers, history):
+    # Emulate full-list selection-sort swaps using original virtual slots.
+    best = first
+    best_score = -999999
+    best_slot = MAX_MOVES
+    displaced = -1
+    for j in range(first, count):
+        slot = slots[ply, j]
+        if slot == first:
+            displaced = j
+        score = _order_score(pieces, state, moves[ply, j], 0, killers, ply,
+                             False, history, 0)
+        if score > best_score or (score == best_score and slot < best_slot):
+            best, best_score, best_slot = j, score, slot
+    if displaced >= 0 and displaced != best:
+        slots[ply, displaced] = best_slot
+    tmp = moves[ply, first]
+    moves[ply, first] = moves[ply, best]
+    moves[ply, best] = tmp
+    slots[ply, best] = slots[ply, first]
+    slots[ply, first] = first
+    return moves[ply, first]
+
+
 # -----------------------------------------------------------------------------
 # Incremental NNUE: transfer the current accumulator to the child ply
 # -----------------------------------------------------------------------------
@@ -308,12 +333,17 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
         if stand > alpha:
             alpha = stand
 
-    count = generate_moves(pieces, occupancy, state, moves[ply])
+    if check:
+        count = generate_moves(pieces, occupancy, state, moves[ply])
+    else:
+        # No SEE in qsearch: reuse its per-ply buffer for virtual slots.
+        count = generate_tactical_moves(pieces, occupancy, state, moves[ply], see_cache[ply])
     legal_any = False
     for i in range(count):
-        move = _next_move(moves, ply, i, count, pieces, state, 0, killers, False, history, see_cache)
-        # When not checked, search captures/promotions only. For correct
-        # stalemate detection, test quiet moves for legality if needed.
+        if check:
+            move = _next_move(moves, ply, i, count, pieces, state, 0, killers, False, history, see_cache)
+        else:
+            move = _next_tactical(moves, see_cache, ply, i, count, pieces, state, killers, history)
         tactical = M.is_capture(move) or M.is_promotion(move)
         # Capture value must be recorded before make_move removes the victim.
         # En passant captures a pawn off the target square.
@@ -327,13 +357,6 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                 victim = get_piece_at(pieces, M.move_target(move))
                 if victim >= 0:
                     victim_value = PIECE_VALUE[victim % 6]
-        # Captures and promotions have strictly positive ordering scores,
-        # while quiet moves score zero in quiescence (use_killers=False).
-        # Therefore, once we reach a quiet move, all tactical moves have
-        # already been processed. If a legal move is known, this cannot
-        # be stalemate: no need to sort/probe the remaining quiet moves.
-        if not check and not tactical and legal_any:
-            break
         legal = make_move_hashed(
             pieces, occupancy, state, move,
             undo, undo_hash, hash_key, ply,
@@ -382,7 +405,10 @@ def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
         if stop_flag[0]:
             return 0
     if not legal_any:
-        return -MATE_SCORE + ply if check else 0
+        if check:
+            return -MATE_SCORE + ply
+        if not _has_legal_move(pieces, occupancy, state, ply, moves, undo, undo_hash, hash_key):
+            return 0
     return alpha
 
 
