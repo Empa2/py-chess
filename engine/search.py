@@ -485,7 +485,7 @@ def _quiescence_recursive(pieces, occupancy, state, ply, alpha, beta, moves, und
 
 # Experimental explicit qsearch frames. Move, undo, SEE, hash and NNUE
 # stacks remain shared with negamax and indexed by absolute ply.
-Q_ENTER, Q_NEXT, Q_AFTER_CHILD, Q_EXIT = 0, 1, 2, 3
+Q_ENTER, Q_NEXT, Q_AFTER_CHILD = 0, 1, 2
 Q_STATE, Q_ALPHA, Q_BETA, Q_CHECK, Q_STAND, Q_COUNT, Q_INDEX, Q_LEGAL, Q_ENDGAME, Q_MOVE = range(10)
 Q_FRAME_SIZE = 10
 
@@ -576,42 +576,41 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
                 known_claimable if ply == root_ply else False,
             )
             if terminal:
-                qstack[ply, Q_STATE] = Q_EXIT
-            else:
-                qstack[ply, Q_ALPHA] = alpha
-                qstack[ply, Q_CHECK] = check
-                qstack[ply, Q_STAND] = stand
-                qstack[ply, Q_COUNT] = count
-                qstack[ply, Q_INDEX] = 0
-                qstack[ply, Q_LEGAL] = 0
-                qstack[ply, Q_ENDGAME] = -1
-                qstack[ply, Q_STATE] = Q_NEXT
-            continue
+                if ply == root_ply:
+                    return result
+                ply -= 1
+                continue
+            qstack[ply, Q_ALPHA] = alpha
+            qstack[ply, Q_CHECK] = check
+            qstack[ply, Q_STAND] = stand
+            qstack[ply, Q_COUNT] = count
+            qstack[ply, Q_INDEX] = 0
+            qstack[ply, Q_LEGAL] = 0
+            qstack[ply, Q_ENDGAME] = -1
+            qstack[ply, Q_STATE] = Q_NEXT
 
-        if phase == Q_EXIT:
-            if ply == root_ply:
-                return result
-            ply -= 1
-            continue
-
-        if phase == Q_AFTER_CHILD:
+        elif phase == Q_AFTER_CHILD:
             move = np.uint16(qstack[ply, Q_MOVE])
             unmake_move_hashed(pieces, occupancy, state, move,
                                undo, undo_hash, hash_key, ply)
             if stop_flag[0]:
                 result = 0
-                qstack[ply, Q_STATE] = Q_EXIT
-            else:
-                score = -result
-                if score >= beta:
-                    stats[Q_BETA_CUTOFFS] += 1
-                    result = score
-                    qstack[ply, Q_STATE] = Q_EXIT
-                else:
-                    if score > alpha:
-                        qstack[ply, Q_ALPHA] = score
-                    qstack[ply, Q_STATE] = Q_NEXT
-            continue
+                if ply == root_ply:
+                    return result
+                ply -= 1
+                continue
+            score = -result
+            if score >= beta:
+                stats[Q_BETA_CUTOFFS] += 1
+                result = score
+                if ply == root_ply:
+                    return result
+                ply -= 1
+                continue
+            if score > alpha:
+                alpha = score
+                qstack[ply, Q_ALPHA] = alpha
+            qstack[ply, Q_STATE] = Q_NEXT
 
         # Q_NEXT: resume move ordering at the saved index.
         check = qstack[ply, Q_CHECK] != 0
@@ -627,7 +626,9 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
                 elif not _has_legal_move(pieces, occupancy, state, ply, moves,
                                          undo, undo_hash, hash_key):
                     result = 0
-            qstack[ply, Q_STATE] = Q_EXIT
+            if ply == root_ply:
+                return result
+            ply -= 1
             continue
         qstack[ply, Q_INDEX] = i + 1
         if check:
@@ -674,7 +675,9 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
                                            undo, undo_hash, hash_key, ply)
                         if stop_flag[0]:
                             result = 0
-                            qstack[ply, Q_STATE] = Q_EXIT
+                            if ply == root_ply:
+                                return result
+                            ply -= 1
                         continue
                     stats[Q_DELTA_CHECK_EXEMPT] += 1
             # Delta pruning gets first refusal. Count only legal captures
@@ -701,7 +704,9 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
                                                undo, undo_hash, hash_key, ply)
                             if stop_flag[0]:
                                 result = 0
-                                qstack[ply, Q_STATE] = Q_EXIT
+                                if ply == root_ply:
+                                    return result
+                                ply -= 1
                             continue
             if check or tactical:
                 _advance_nnue(acc, ply, ft, pieces, state, move, undo)
@@ -719,7 +724,9 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
         )
         if stop_flag[0]:
             result = 0
-            qstack[ply, Q_STATE] = Q_EXIT
+            if ply == root_ply:
+                return result
+            ply -= 1
 
 
 @njit(nogil=True)
