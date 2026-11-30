@@ -23,31 +23,36 @@ The match is inconclusive. The fixed-depth measurements show fewer nodes and mod
 - [ ] Run the full regression suite and final UCI smoke test; tag v15.0.1.
 - [ ] Review code, model and data provenance before selecting a project license (deferred; not a release blocker).
 
-## Search architecture and Numba caching
+## V16.0.0 — Iterative search architecture and Numba caching
 
-- [ ] Reproduce the unresolved LLVM symbol issue for recursive search in a minimal program.
-- [ ] Inspect compilation signatures, specialization and cache reload behavior; evaluate compatible Numba/LLVM versions in an isolated experiment.
-- [ ] Try a smaller fix before rewriting search.
-- [ ] If needed, prototype iterative quiescence using explicit search frames, then iterative negamax.
-- [ ] Preserve PVS, LMR, null-move verification (including same-ply calls), draw rules, pruning, stop handling and board restoration.
-- [ ] Verify cache reuse across fresh processes and worktrees, including UCI startup.
-- [ ] Compare deterministic search results, startup latency, warm NPS and memory usage. Run matches if search behavior changes.
+- [x] Prototype iterative quiescence and negamax with explicit search frames.
+- [x] Preserve existing search heuristics and verify deterministic parity at depths 7–10 (static LMR) and 8–10 (dynamic LMR).
+- [x] Optimize stack storage, state transitions, selected inlining and NNUE accumulator indexing.
+- [x] Enable persistent caching for iterative search and root; verify cache reuse across fresh processes.
+- [x] Measure cold/warm startup and fresh/cached root throughput.
+- [x] Run controlled ABBA benchmark: +4.67% NPS, -4.46% search time.
+- [x] Exercise two-ply LMR reductions; run full candidate test suite (1,279 passed, one skipped).
+- [x] Verify UCI depth-limited, time-limited and infinite search with stop handling.
+- [x] Retain recursive reference functions and regression tests.
+- [x] Update UCI engine name and release documentation.
+- [ ] Run final regression suite and verify UCI identity after release preparation.
+- [ ] Merge `experiment/search-jit-cache` into `main`, verify integration and tag `v16.0.0`.
 
-Use an experiment branch such as `experiment/iterative-search`; keep the stable recursive implementation available. Cache support and performance gains are not guaranteed.
+The iterative architecture has resolved the observed cache issue on the tested environment. Further work may investigate minimal recursive LLVM reproductions, cache portability and invalidation, startup in other environments and search-stack memory profiling. These are not required to repeat the completed V16 architecture experiment. No strength gain has been established.
 
 ## Future search generations (provisional)
 
 | Candidate | Experiment |
 | --- | --- |
-| V16 | Late move pruning (LMP) |
-| V17 | History-based pruning |
-| V18 | Improved dynamic late move reductions |
-| V19 | Continuation history |
-| V20 | Countermove heuristic |
-| V21 | Internal iterative reductions |
-| V22 | Transposition-table layout and replacement improvements |
+| V17 | Late move pruning (LMP) |
+| V18 | History-based pruning |
+| V19 | Improved dynamic late move reductions |
+| V20 | Continuation history |
+| V21 | Countermove heuristic |
+| V22 | Internal iterative reductions |
+| V23 | Transposition-table layout and replacement improvements |
 
-Introduce one independently testable change at a time. Prefer conservative defaults and retain configurable A/B switches where useful.
+V16 is reserved for the completed search-architecture work; the earlier proposed heuristic generations have been shifted by one. Introduce one independently testable change at a time. Prefer conservative defaults and retain configurable A/B switches where useful.
 
 ## Deferred playing-strength and benchmark experiments
 

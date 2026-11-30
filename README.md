@@ -2,7 +2,7 @@
 
 A UCI chess engine written in Python, with Numba JIT compilation, bitboard-based move generation and incremental NNUE evaluation. The project explores chess search algorithms, correctness testing and reproducible performance experiments while keeping the engine implementation in Python.
 
-The current development generation is V15. See [CHANGELOG.md](CHANGELOG.md) for the version history and experimental results.
+The current development generation is V16.0.0, which introduces an iterative search architecture with persistent Numba JIT caching. See [CHANGELOG.md](CHANGELOG.md) for the version history and experimental results.
 
 ## Engine architecture
 
@@ -11,15 +11,16 @@ The current development generation is V15. See [CHANGELOG.md](CHANGELOG.md) for 
 - Incremental Zobrist hashing and a transposition table (TT).
 - Quantized Chess768 NNUE with 768 input features and 128 hidden units, using incremental accumulator updates.
 - Numba-compiled search, move generation and evaluation routines.
+- Explicit continuation stacks for negamax and quiescence, with persistent caching of the root and both iterative search kernels. Recursive reference functions remain available for regression tests.
 - UCI interface with time management and cooperative search cancellation.
 
 ### Search features
 
 | Area | Implementation |
 | --- | --- |
-| Search | Iterative deepening, negamax, alpha-beta, principal variation search (PVS), aspiration windows |
+| Search | Iterative deepening, iterative negamax, alpha-beta, principal variation search (PVS), aspiration windows |
 | Move ordering | TT move, killer moves, signed history bonus/malus, static exchange evaluation (SEE) |
-| Tactical search | Quiescence, specialized tactical move generation, delta pruning and SEE pruning |
+| Tactical search | Iterative quiescence, specialized tactical move generation, delta pruning and SEE pruning |
 | Selective search | Null move pruning (NMP), late move reductions (LMR), reverse futility pruning (RFP), forward futility pruning (FP) |
 | Draw handling | Repetition history, move-count rules and basic dead-position detection |
 
@@ -75,17 +76,17 @@ go depth 5
 quit
 ```
 
-The first `isready` in a new process may take longer due to Numba compilation. For a UCI-compatible GUI, configure the launcher as a UCI engine. The `Hash` and `NNUEFile` options configure TT size and the network path.
+The first run with an empty Numba cache may take longer due to compilation. Subsequent processes can reuse compatible cached search kernels; a new environment or changed source may require recompilation. For a UCI-compatible GUI, configure the launcher as a UCI engine. The `Hash` and `NNUEFile` options configure TT size and the network path.
 
 ## Benchmarking
 
 Run a fixed-depth benchmark from the repository root:
 
 ```powershell
-py -m benchmarks.benchmark_search --positions tests/data/search/positions.epd --depth 7 --repeats 3 --static-lmr --name V15
+py -m benchmarks.benchmark_search --positions tests/data/search/positions.epd --depth 7 --repeats 3 --static-lmr --name V16
 ```
 
-This writes `benchmarks/results/V15_d7.csv`. An explicit `--csv` path overrides the automatically generated name. Use `--help` to see the available search switches. Specify `--static-lmr` to match the normal engine configuration: the benchmark CLI otherwise defaults to dynamic LMR.
+This writes `benchmarks/results/V16_d7.csv`. An explicit `--csv` path overrides the automatically generated name. Use `--help` to see the available search switches. Specify `--static-lmr` to match the normal engine configuration: the benchmark CLI otherwise defaults to dynamic LMR.
 
 Example: isolate forward futility pruning using the same executable code and position set.
 
@@ -110,10 +111,26 @@ Historical fixed-depth results on the same 40-position benchmark suite, nominal 
 | V11 tactical move generation | 7,103,727 | 6.212 |
 | V14 reverse futility pruning | 5,183,284 | 4.579 |
 | V15.2c forward futility pruning | 4,678,174 | 4.299 |
+| V16 iterative search (warm cache) | 4,678,174 | 3.998 |
 
 Time is the sum of per-position median search times; Numba warm-up is excluded. Historical runs were made at different times and with evolving instrumentation, so these figures are not a controlled head-to-head speed measurement. Selective search changes the search tree; fewer nodes or shorter time at fixed depth do not necessarily mean greater playing strength.
 
-In the latest V15.2c depth-7 run, the weighted throughput was about 1.09 million nodes/s. V15's preliminary 100-game match against V14 scored 47%, with an estimated Elo difference of -20.9 +/- 52.2 from Cute Chess. No strength gain has been established.
+### V16 search architecture and cache validation
+
+The final controlled ABBA comparison used 40 positions, depth 8, dynamic LMR and ten repetitions per position, with matching position-file and NNUE SHA-256 hashes. A is the recursive V15 reference; B is the iterative V16 candidate.
+
+| Run | Search time (s) | Weighted NPS |
+| --- | ---: | ---: |
+| A1 — recursive | 9.278478 | 1,121,789 |
+| B1 — iterative | 8.850512 | 1,176,033 |
+| B2 — iterative | 8.854777 | 1,175,467 |
+| A2 — recursive | 9.252917 | 1,124,888 |
+
+The combined result is **4.67% higher NPS and 4.46% lower search time**, with 10,408,497 nodes per run and identical best moves, raw scores, node counts and all 66 common deterministic fields. Static LMR regressions at depths 7–10 and dynamic LMR regressions at depths 8–10 also matched exactly in these fields.
+
+A separate `py -m engine.search --depth 3` startup experiment measured 45.22 s with an empty engine JIT cache and 1.48 s in a subsequent process with a populated cache (30.56x speedup). This includes process startup and the depth-3 search, and compares cold and warm V16, not V15 and V16 startup. Cache compatibility depends on the environment. Fresh-versus-cached search timing varied between runs; the final comparison differed by only 0.24% in NPS.
+
+No V16 playing-strength gain has been established by engine matches. In the historical V15.2c depth-7 run, weighted throughput was about 1.09 million nodes/s. V15's preliminary 100-game match against V14 scored 47%, with an estimated Elo difference of -20.9 +/- 52.2 from Cute Chess. No strength gain has been established.
 
 ## Engine matches
 
@@ -129,20 +146,22 @@ py -m pytest tests/test_futility.py -v
 py -m benchmarks.check_zugzwang --depth 8
 ```
 
+The V16 candidate passed 1,279 tests with one skipped and no failures. Manual UCI checks covered depth-limited search, time-limited search, infinite search and cancellation.
+
 Tests cover move generation, perft, bitboards, attacks, hashing, NNUE, draw rules, TT, search integration and pruning safeguards. Fixed-depth regressions compare best moves, raw scores, node counts and search statistics. Playing strength requires separate match testing.
 
 ## Project structure
 
 ```text
 engine/                 Core board, evaluation and search modules
-  search.py             Negamax, quiescence and iterative deepening
+  search.py             Iterative search and recursive test references
   search_stats.py       Search instrumentation
   movegen.py            Move generation and legality probes
   nnue.py               NNUE loading and evaluation
   nnue_accumulator.py   Incremental accumulator updates
   see.py                Static exchange evaluation
   tt.py                 Transposition table
-benchmarks/             Search benchmarks and comparison tools
+benchmarks/             Search benchmarks, comparison and codegen inspection tools
 tests/                  Regression tests and position data
 nets/                   NNUE model
 uci.py                  UCI entry point
@@ -155,7 +174,7 @@ pyproject.toml          Development tool configuration
 
 ## Known limitations and future work
 
-The recursive search functions and root entry point currently do not use persistent Numba caching because earlier experiments encountered unresolved LLVM symbols when loading cached code. Investigating this issue, including possible iterative search alternatives, is planned. Further search heuristics, NNUE training, larger match experiments and automated testing are also planned.
+Persistent caching of the ordinary search path is implemented in V16 using iterative search kernels. Recursive reference functions remain for tests and are not part of the normal search path. Cache portability across environments, cache invalidation after changes to imported helpers, memory profiling, further search heuristics, NNUE training and larger match experiments remain areas for future work.
 
 See [ROADMAP.md](ROADMAP.md) for the development plan. Automated regression tests are configured in `.github/workflows/ci.yml`; the workflow runs on Windows for pushes and pull requests to `main`. Hosted CI is not used for performance comparisons.
 
