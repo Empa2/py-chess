@@ -1694,9 +1694,12 @@ _negamax = _negamax_iterative
 # -----------------------------------------------------------------------------
 @njit(nogil=True)
 def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
-          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_config=FUTILITY_CONFIG, qstack=None):
-    nstack = np.empty((N_MAX_FRAMES, N_FRAME_SIZE), dtype=np.int32)
-    nkeys = np.empty(N_MAX_FRAMES, dtype=np.uint64)
+          hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_config=FUTILITY_CONFIG, qstack=None, nstack=None, nkeys=None):
+    # Keep direct callers compatible; search() supplies reusable buffers.
+    if nstack is None:
+        nstack = np.empty((N_MAX_FRAMES, N_FRAME_SIZE), dtype=np.int32)
+    if nkeys is None:
+        nkeys = np.empty(N_MAX_FRAMES, dtype=np.uint64)
     automatic, claimable = _draw_info(pieces, state, hashes, offset, 0, checks)
     if automatic:
         if in_check(state[SIDE], pieces, occupancy[BOTH]) and not _has_legal_move(
@@ -1844,6 +1847,8 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     quiet_tried = np.zeros((MAX_PLY, MAX_MOVES), dtype=np.uint16)
     see_cache = np.empty((MAX_PLY, MAX_MOVES), dtype=np.int32)
     qstack = np.empty((MAX_PLY, Q_FRAME_SIZE), dtype=np.int32)
+    nstack = np.empty((N_MAX_FRAMES, N_FRAME_SIZE), dtype=np.int32)
+    nkeys = np.empty(N_MAX_FRAMES, dtype=np.uint64)
     result = {
         "bestmove": "0000",
         "move": 0,
@@ -1877,7 +1882,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             mv, score = _root(
                 pieces, occupancy, state, depth, alpha, beta, moves, undo,
                 undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
-                stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin, rfp_margin, rfp_max_depth, futility_config, qstack,
+                stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin, rfp_margin, rfp_max_depth, futility_config, qstack, nstack, nkeys,
             )
             if stop_flag[0]:
                 break
