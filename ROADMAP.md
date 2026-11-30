@@ -20,7 +20,7 @@ The match is inconclusive. The fixed-depth measurements show fewer nodes and mod
 - [x] Prepare README and changelog documentation.
 - [x] Document the development roadmap.
 - [ ] Verify GitHub Actions on the actual repository.
-- [ ] Run the full regression suite and final UCI smoke test; tag v15.0.1.
+- [x] Tag v15.0.1 (440ca87); later V16 regression and UCI checks passed.
 - [ ] Review code, model and data provenance before selecting a project license (deferred; not a release blocker).
 
 ## V16.0.0 — Iterative search architecture and Numba caching
@@ -35,24 +35,65 @@ The match is inconclusive. The fixed-depth measurements show fewer nodes and mod
 - [x] Verify UCI depth-limited, time-limited and infinite search with stop handling.
 - [x] Retain recursive reference functions and regression tests.
 - [x] Update UCI engine name and release documentation.
-- [ ] Run final regression suite and verify UCI identity after release preparation.
-- [ ] Merge `experiment/search-jit-cache` into `main`, verify integration and tag `v16.0.0`.
+- [x] Run final candidate regression suite (1,279 passed, one skipped) and verify UCI identity.
+- [x] Merge `experiment/search-jit-cache` into `main` and tag `v16.0.0` (6c6879c).
+- [ ] Confirm post-merge test output and remote release tag if not already checked.
 
 The iterative architecture has resolved the observed cache issue on the tested environment. Further work may investigate minimal recursive LLVM reproductions, cache portability and invalidation, startup in other environments and search-stack memory profiling. These are not required to repeat the completed V16 architecture experiment. No strength gain has been established.
+
+## V17 — Search lifecycle, game history and UCI robustness
+
+Implement in isolated increments, based on v16.0.0. The reported gaps must be confirmed against the current code before implementation. V17a and V17b are development milestones, intended for one V17.0.0 release.
+
+### V17a — Game history and persistent search resources
+
+- [ ] V17a.1: Forward Zobrist game history from UCI position handling to search; verify root inclusion, repetition, castling and en passant semantics. Support startpos and FEN with moves; do not invent history preceding a supplied FEN.
+- [ ] V17a.2: Retain NNUE weights across searches; handle NNUEFile changes safely.
+- [ ] V17a.3: Introduce persistent TT owned by UCIEngine/SearchContext; clear on ucinewgame, model changes and resize as appropriate. Audit mate-score normalization and history-dependent draw scores.
+- [ ] V17a.4: Reuse search buffers while resetting per-search state; investigate history aging separately and reset killers initially.
+- [ ] V17a.5: Add lifecycle and game-history integration tests, including reset and option-change behavior. Add tests alongside each implementation step.
+
+### V17b — Time management and UCI robustness
+
+- [ ] V17b.1: Implement go nodes N; define node accounting and measure stop overshoot.
+- [ ] V17b.2: Introduce soft iteration-boundary and hard in-search deadlines; keep a legal fallback and last completed result. Respect explicit movetime and remaining-clock safety margins.
+- [ ] V17b.3: Evaluate adaptive time allocation using increment, estimated iteration cost and best-move/score stability. Treat proposed 40–50% soft and 2–3x hard factors as tuning hypotheses, not fixed requirements.
+- [ ] V17b.4: Emit a legal principal variation in UCI info; validate replay and avoid stale TT-bound chains.
+- [ ] V17b.5: Add subprocess UCI tests for position with moves, movetime, nodes, stop, isready, ucinewgame and quit; separate JIT startup timeout from search deadline.
+- [ ] Verify correctness, latency, allocation overhead and playing strength; release V17.0.0.
+
+Pure refactors should preserve deterministic search with equivalent initial state. Correct game-history handling and persistent TT may intentionally change results and node counts. Check correctness and performance separately.
+
+## V18 — Match testing, SPRT and tuning infrastructure
+
+- [ ] Automate paired openings with reversed colors, fixed-node and fixed-time matches.
+- [ ] Record Git revision, network hash, configuration, hardware, seeds, crashes, illegal moves and time losses.
+- [ ] Implement or adopt paired-game statistics and SPRT with predefined Elo hypotheses, error rates and stopping rules.
+- [ ] Report uncertainty and preserve reproducible results; use 100-game matches for screening only.
+
+## V19 — NNUE data, training and evaluation calibration
+
+- [ ] Audit training data quality, distribution, train/validation separation and target scaling.
+- [ ] Investigate reported compressed evaluation scale (approximately 290 cp queen response on an example; not yet validated). Measure material response and output distributions over diverse positions.
+- [ ] Expand the reported 1.9 million-position dataset and train alternative networks with Bullet.
+- [ ] Validate quantization, output scaling and incremental accumulator parity.
+- [ ] Recalibrate RFP, futility and delta margins if evaluation scale changes; audit SEE separately. Avoid changing several heuristics at once.
+- [ ] Compare networks through fixed-node and fixed-time paired matches using V18 infrastructure.
 
 ## Future search generations (provisional)
 
 | Candidate | Experiment |
 | --- | --- |
-| V17 | Late move pruning (LMP) |
-| V18 | History-based pruning |
-| V19 | Improved dynamic late move reductions |
-| V20 | Continuation history |
-| V21 | Countermove heuristic |
-| V22 | Internal iterative reductions |
-| V23 | Transposition-table layout and replacement improvements |
+| V20 | Late move pruning (LMP) |
+| V21 | Improved dynamic late move reductions |
+| V22 | History-based pruning |
+| V23 | Continuation history |
+| V24 | Countermove heuristic |
+| V25 | Internal iterative reductions |
+| V26 | Transposition-table layout and replacement improvements |
+| V27+ | Advanced search, NNUE and parallel search |
 
-V16 is reserved for the completed search-architecture work; the earlier proposed heuristic generations have been shifted by one. Introduce one independently testable change at a time. Prefer conservative defaults and retain configurable A/B switches where useful.
+Correctness, time management, testing infrastructure and evaluation calibration now precede new selective search heuristics. Version numbers are provisional. Introduce one independently testable change at a time; retain A/B switches where useful.
 
 ## Deferred playing-strength and benchmark experiments
 
@@ -70,8 +111,8 @@ Keep raw generated results local by default; record meaningful summaries in the 
 
 ## Long-term development
 
-- [ ] Train and validate new NNUE networks with Bullet; compare larger architectures and quantization choices.
-- [ ] Improve time management and UCI robustness.
+- [ ] Explore larger NNUE architectures and quantization choices after V19.
+- [ ] Extend time management and UCI support beyond the V17 baseline.
 - [ ] Investigate multithreading / Lazy SMP and per-thread search state.
 - [ ] Evaluate Syzygy tablebase integration.
 - [ ] Expand platform support and CI after Windows is stable.
