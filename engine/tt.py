@@ -100,7 +100,7 @@ def _bucket(tt, key):
     return int(key & np.uint64(tt[KEYS].shape[0] - 1))
 
 
-@njit(cache=True)
+@njit(cache=True, inline="always")
 def probe_tt(tt, key, depth, alpha, beta, ply):
     """Return (found, cutoff, score, best_move, stored_depth, flag).
 
