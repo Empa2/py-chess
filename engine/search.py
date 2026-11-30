@@ -726,7 +726,7 @@ def _quiescence_iterative(pieces, occupancy, state, ply, alpha, beta, moves, und
             phase = Q_EXIT
 
 
-@njit(nogil=True)
+@njit(nogil=True, inline="always")
 def _quiescence(pieces, occupancy, state, ply, alpha, beta, moves, undo,
                 undo_hash, hash_key, hashes, acc, ft, out, out_bias, stats, stop_flag,
                 killers, history, see_cache, offset, checks, known_check, known_claimable,
