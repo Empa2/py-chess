@@ -1187,73 +1187,6 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
     old_ep = 0
     child_depth = child_ply = child_alpha = child_beta = child_checks = child_allow_null = resume = 0
     while True:
-        # Resume child entry or the saved continuation in this iteration.
-        if phase == N_PUSH:
-            nstack[frame, 0] = depth
-            nstack[frame, 1] = ply
-            nstack[frame, 2] = alpha
-            nstack[frame, 3] = beta
-            nstack[frame, 4] = checks
-            nstack[frame, 5] = allow_null
-            nstack[frame, 6] = check
-            nstack[frame, 7] = claimable
-            nstack[frame, 8] = alpha_orig
-            nstack[frame, 9] = tt_move
-            nstack[frame, 10] = static_eval_known
-            nstack[frame, 11] = static_eval
-            nstack[frame, 12] = fp_node
-            nstack[frame, 13] = fp_pruned_any
-            nstack[frame, 14] = count
-            nstack[frame, 15] = legal_count
-            nstack[frame, 16] = quiet_count
-            nstack[frame, 17] = best
-            nstack[frame, 18] = best_move
-            nstack[frame, 19] = lmr_enabled
-            nstack[frame, 20] = i
-            nstack[frame, 21] = move
-            nstack[frame, 22] = quiet
-            nstack[frame, 23] = legal
-            nstack[frame, 24] = old_side
-            nstack[frame, 25] = old_ep
-            nstack[frame, 26] = resume
-            nkeys[frame] = old_key
-            frame += 1
-            depth, ply = child_depth, child_ply
-            alpha, beta = child_alpha, child_beta
-            checks, allow_null = child_checks, child_allow_null
-            phase = N_ENTER
-        elif phase == N_EXIT:
-            if frame == 0:
-                return result
-            frame -= 1
-            depth = nstack[frame, 0]
-            ply = nstack[frame, 1]
-            alpha = nstack[frame, 2]
-            beta = nstack[frame, 3]
-            checks = nstack[frame, 4]
-            allow_null = nstack[frame, 5]
-            check = nstack[frame, 6]
-            claimable = nstack[frame, 7]
-            alpha_orig = nstack[frame, 8]
-            tt_move = nstack[frame, 9]
-            static_eval_known = nstack[frame, 10]
-            static_eval = nstack[frame, 11]
-            fp_node = nstack[frame, 12]
-            fp_pruned_any = nstack[frame, 13]
-            count = nstack[frame, 14]
-            legal_count = nstack[frame, 15]
-            quiet_count = nstack[frame, 16]
-            best = nstack[frame, 17]
-            best_move = nstack[frame, 18]
-            lmr_enabled = nstack[frame, 19]
-            i = nstack[frame, 20]
-            move = nstack[frame, 21]
-            quiet = nstack[frame, 22]
-            legal = nstack[frame, 23]
-            old_side = nstack[frame, 24]
-            old_ep = nstack[frame, 25]
-            old_key = nkeys[frame]
-            phase = nstack[frame, 26]
         if phase == N_ENTER:
             stats[NODES] += 1
             if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
@@ -1679,6 +1612,74 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
                 store_tt(tt, hash_key[0], depth, best, bound, best_move, ply)
             result = best
             phase = N_EXIT
+            continue
+        elif phase == N_PUSH:
+            nstack[frame, 0] = depth
+            nstack[frame, 1] = ply
+            nstack[frame, 2] = alpha
+            nstack[frame, 3] = beta
+            nstack[frame, 4] = checks
+            nstack[frame, 5] = allow_null
+            nstack[frame, 6] = check
+            nstack[frame, 7] = claimable
+            nstack[frame, 8] = alpha_orig
+            nstack[frame, 9] = tt_move
+            nstack[frame, 10] = static_eval_known
+            nstack[frame, 11] = static_eval
+            nstack[frame, 12] = fp_node
+            nstack[frame, 13] = fp_pruned_any
+            nstack[frame, 14] = count
+            nstack[frame, 15] = legal_count
+            nstack[frame, 16] = quiet_count
+            nstack[frame, 17] = best
+            nstack[frame, 18] = best_move
+            nstack[frame, 19] = lmr_enabled
+            nstack[frame, 20] = i
+            nstack[frame, 21] = move
+            nstack[frame, 22] = quiet
+            nstack[frame, 23] = legal
+            nstack[frame, 24] = old_side
+            nstack[frame, 25] = old_ep
+            nstack[frame, 26] = resume
+            nkeys[frame] = old_key
+            frame += 1
+            depth, ply = child_depth, child_ply
+            alpha, beta = child_alpha, child_beta
+            checks, allow_null = child_checks, child_allow_null
+            phase = N_ENTER
+            continue
+        elif phase == N_EXIT:
+            if frame == 0:
+                return result
+            frame -= 1
+            depth = nstack[frame, 0]
+            ply = nstack[frame, 1]
+            alpha = nstack[frame, 2]
+            beta = nstack[frame, 3]
+            checks = nstack[frame, 4]
+            allow_null = nstack[frame, 5]
+            check = nstack[frame, 6]
+            claimable = nstack[frame, 7]
+            alpha_orig = nstack[frame, 8]
+            tt_move = nstack[frame, 9]
+            static_eval_known = nstack[frame, 10]
+            static_eval = nstack[frame, 11]
+            fp_node = nstack[frame, 12]
+            fp_pruned_any = nstack[frame, 13]
+            count = nstack[frame, 14]
+            legal_count = nstack[frame, 15]
+            quiet_count = nstack[frame, 16]
+            best = nstack[frame, 17]
+            best_move = nstack[frame, 18]
+            lmr_enabled = nstack[frame, 19]
+            i = nstack[frame, 20]
+            move = nstack[frame, 21]
+            quiet = nstack[frame, 22]
+            legal = nstack[frame, 23]
+            old_side = nstack[frame, 24]
+            old_ep = nstack[frame, 25]
+            old_key = nkeys[frame]
+            phase = nstack[frame, 26]
             continue
 
 
