@@ -1688,7 +1688,7 @@ _negamax = _negamax_iterative
 # -----------------------------------------------------------------------------
 # Root search: returns both best move and evaluation
 # -----------------------------------------------------------------------------
-@njit(nogil=True)
+@njit(nogil=True, cache=True)
 def _root(pieces, occupancy, state, depth, alpha, beta, moves, undo, undo_hash,
           hash_key, hashes, acc, ft, out, out_bias, tt, stats, stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_config=FUTILITY_CONFIG, qstack=None, nstack=None, nkeys=None):
     # Keep direct callers compatible; search() supplies reusable buffers.
