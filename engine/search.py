@@ -1394,8 +1394,7 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
             lmr_enabled = (checks & CHECK_LMR) != 0 and depth >= LMR_MIN_DEPTH
             i = 0
             phase = N_NEXT
-            continue
-        elif phase == N_NEXT:
+        if phase == N_NEXT:
             if i >= count:
                 phase = N_FINISH
                 continue
@@ -1538,8 +1537,7 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
         elif phase == N_AFTER_FULL:
             score = -result
             phase = N_HANDLE
-            continue
-        elif phase == N_HANDLE:
+        if phase == N_HANDLE:
             if legal:
                 if score > best:
                     best, best_move = score, int(move)
