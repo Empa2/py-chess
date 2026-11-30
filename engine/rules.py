@@ -67,7 +67,7 @@ def is_basic_dead_position(pieces):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, inline="always")
 def repetition_count(hashes, length, halfmove_clock):
     """Count occurrences of current position (including current), same side.
 
