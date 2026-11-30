@@ -123,31 +123,6 @@ def evaluate_accumulators(accumulators, side, output_weights, output_bias):
 
 
 @njit(cache=True)
-def evaluate_accumulators_at_ply(accumulators, ply, side, output_weights, output_bias):
-    """Evaluate a stack frame directly, without constructing an array view."""
-    us = side
-    them = 1 - side
-    total = np.int64(0)
-    for j in range(HIDDEN):
-        a = accumulators[ply, us, j]
-        if a < 0:
-            a = 0
-        elif a > QA:
-            a = QA
-        b = accumulators[ply, them, j]
-        if b < 0:
-            b = 0
-        elif b > QA:
-            b = QA
-        total += np.int64(a * a) * np.int64(output_weights[j])
-        total += np.int64(b * b) * np.int64(output_weights[HIDDEN + j])
-    total = _trunc_div(total, QA)
-    total += np.int64(output_bias)
-    total *= EVAL_SCALE
-    return _trunc_div(total, QA * QB)
-
-
-@njit(cache=True)
 def evaluate(pieces, side, ft, bias, output_weights, output_bias):
     """Standalone full-refresh evaluator, slower than future incremental eval."""
     acc = np.empty((2, HIDDEN), dtype=np.int32)

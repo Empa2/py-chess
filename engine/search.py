@@ -19,7 +19,7 @@ from . import move as M
 from .movegen import generate_tactical_compact, generate_tactical_moves, generate_moves, in_check, has_legal_noncastle_move
 from .make_move import make_move, unmake_move
 from .zobrist import compute_hash, make_move_hashed, unmake_move_hashed
-from .nnue import HIDDEN, load_nnue, refresh_accumulators, evaluate_accumulators, evaluate_accumulators_at_ply
+from .nnue import HIDDEN, load_nnue, refresh_accumulators, evaluate_accumulators
 from .nnue_accumulator import update_accumulator_stack
 from .rules import (is_basic_dead_position, repetition_count,
                     FIFTY_MOVE_CLAIM, SEVENTY_FIVE_MOVE_AUTO,
@@ -503,7 +503,7 @@ def _q_enter(pieces, occupancy, state, ply, alpha, beta, moves, undo,
     check = in_check(side, pieces, occupancy[BOTH]) if known_check < 0 else known_check != 0
     if ply >= MAX_PLY - 1:
         stats[EVAL_CALLS] += 1
-        return True, evaluate_accumulators_at_ply(acc, ply, side, out, out_bias), alpha, False, 0, 0
+        return True, evaluate_accumulators(acc[ply], side, out, out_bias), alpha, False, 0, 0
     if known_check < 0:
         automatic, claimable = _draw_info(pieces, state, hashes, offset, ply, checks)
     else:
@@ -530,7 +530,7 @@ def _q_enter(pieces, occupancy, state, ply, alpha, beta, moves, undo,
     stand = 0
     # Stand-pat evaluation is only allowed when the king is not in check.
     if not check:
-        stand = evaluate_accumulators_at_ply(acc, ply, side, out, out_bias)
+        stand = evaluate_accumulators(acc[ply], side, out, out_bias)
         stats[EVAL_CALLS] += 1
         if stand >= beta:
             # A stand-pat cutoff is invalid in stalemate. Verify that at
@@ -1195,7 +1195,7 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
                 continue
             if ply >= MAX_PLY - 1:
                 stats[EVAL_CALLS] += 1
-                result = evaluate_accumulators_at_ply(acc, ply, state[SIDE], out, out_bias)
+                result = evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
                 phase = N_EXIT
                 continue
             check = in_check(state[SIDE], pieces, occupancy[BOTH])
@@ -1253,7 +1253,7 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
                     and -MATE_SCORE + MAX_PLY < alpha <= beta < MATE_SCORE - MAX_PLY):
                 if _rfp_material_ok(pieces, occupancy):
                     stats[RFP_ATTEMPTS] += 1
-                    static_eval = evaluate_accumulators_at_ply(acc, ply, state[SIDE], out, out_bias)
+                    static_eval = evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
                     stats[EVAL_CALLS] += 1
                     static_eval_known = True
                     if static_eval - rfp_margin * depth >= beta:
@@ -1304,7 +1304,7 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
                 else:
                     stats[NMP_ATTEMPTS] += 1
                     if not static_eval_known:
-                        static_eval = evaluate_accumulators_at_ply(acc, ply, side, out, out_bias)
+                        static_eval = evaluate_accumulators(acc[ply], side, out, out_bias)
                         stats[EVAL_CALLS] += 1
                     if static_eval < beta:
                         stats[NMP_SKIPPED_STATIC] += 1
@@ -1376,7 +1376,7 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
                     and _rfp_material_ok(pieces, occupancy)):
                 stats[FP_ATTEMPTS] += 1
                 if not static_eval_known:
-                    static_eval = evaluate_accumulators_at_ply(acc, ply, state[SIDE], out, out_bias)
+                    static_eval = evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
                     stats[EVAL_CALLS] += 1
                 fp_node = static_eval + (futility_config >> 2) * depth <= alpha
 
