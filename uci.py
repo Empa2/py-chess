@@ -18,7 +18,7 @@ from engine.movegen import generate_moves
 from engine.search import MAX_PLY, MATE_SCORE, move_to_uci, search
 
 
-ENGINE_NAME = "PyChess NNUE v7"
+ENGINE_NAME = "PyChess NNUE v16.0.0"
 AUTHOR = "Empa2"
 MAX_MOVES = 256
 

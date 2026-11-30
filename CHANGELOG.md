@@ -2,6 +2,49 @@
 
 This document records engine generations, important experiments and maintenance changes. Version numbers refer to development generations or Git tags where available. Experimental variants are not necessarily separate releases. Historical results are retained for context and are not proof of Elo improvements.
 
+## V16.0.0 — Iterative search and persistent JIT caching
+
+### Added
+- Iterative quiescence and negamax using explicit continuation stacks, including separate frame and board-ply tracking for null-move verification.
+- Persistent Numba caching for the iterative search kernels and root entry point; cache reuse verified across separate processes.
+- Regression tests comparing recursive and iterative search; recursive reference functions retained for testing.
+- `benchmarks/inspect_codegen.py` for inspecting Numba types, LLVM IR and assembly.
+
+### Changed
+- Compressed negamax continuation storage to int32 fields with separate uint64 keys; reused stack storage across iterative deepening.
+- Streamlined state transitions and selected inlining for the quiescence entry, NNUE accumulator wrapper, repetition count and TT probe.
+- Replaced NNUE accumulator array views in the stack-update path with direct ply indexing.
+- Updated UCI engine name to `PyChess NNUE v16.0.0`.
+- Preserved existing search heuristics and NNUE weights; no intended search-tree changes.
+
+### Validation and performance
+
+40 fixed positions; static LMR at depths 7–10, dynamic LMR at depths 8–10. All comparisons reported identical best moves, raw scores, per-position node counts and 66 common deterministic fields. Position and NNUE files were checked with SHA-256 in the final worktree comparison.
+
+| LMR | Depth | Nodes per engine | Recursive NPS | Iterative NPS | NPS change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Static | 7 | 4,678,174 | 1,085,020 | 1,170,080 | +7.84% |
+| Static | 8 | 12,628,329 | 772,009 | 1,173,810 | +52.05%* |
+| Static | 9 | 28,694,184 | 1,109,977 | 1,194,084 | +7.58% |
+| Static | 10 | 69,438,240 | 1,134,858 | 1,204,938 | +6.18% |
+| Dynamic | 8 | 10,408,497 | 1,111,176 | 1,187,577 | +6.88% |
+| Dynamic | 9 | 23,270,614 | 1,138,061 | 1,205,463 | +5.92% |
+| Dynamic | 10 | 51,632,056 | 1,128,150 | 1,202,484 | +6.59% |
+
+*Static depth 8 had an anomalously slow recursive measurement; excluded from representative performance claims. Depth 7 uses separate historical runs; depths 8–10 use three repetitions per position.*
+
+The final ABBA benchmark (depth 8, dynamic LMR, ten repetitions per position) measured recursive times of 9.278478 and 9.252917 s versus iterative times of 8.850512 and 8.854777 s: **+4.67% NPS, -4.46% search time**. Both pairs matched all 66 common deterministic fields; the candidate was faster on all 40 positions in each comparison.
+
+- Dynamic LMR exercised 136,284, 376,620 and 875,736 two-ply reductions at depths 8, 9 and 10 respectively, including all three repetitions.
+- Empty-cache versus populated-cache process execution (`py -m engine.search --depth 3`): 45.22 s versus 1.48 s (30.56x); not a direct V15/V16 startup comparison.
+- Final fresh versus cached root benchmark differed by 0.24% NPS; earlier runs varied more.
+- Candidate test suite: 1,279 passed, one skipped, zero failures. Manual UCI depth, movetime, infinite-search and stop checks passed.
+- No V16 Elo improvement has been established.
+
+### Experiment history
+
+Development took place on `experiment/search-jit-cache`. Initial iterative quiescence was slower than recursive search. Iterative negamax and subsequent stack/control-flow optimizations recovered throughput. Selective continuation storage, redundant-field removal, push/pop refactoring, hashed-unmake inlining and NNUE evaluator array-view removal were tested and reverted when they did not improve measured performance. The retained final search experiment is tagged `exp-niter-v8` (commit `19cd004`). The V16 release tag is to be created after final integration.
+
 ## V15.0.1 — Project maintenance
 
 ### Added
