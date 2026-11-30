@@ -44,7 +44,7 @@ def update_accumulator(prev, curr, ft, moving_piece, from_sq, to_sq,
         change_piece(curr, ft, rook_piece, rook_to, 1)
 
 
-@njit(cache=True)
+@njit(cache=True, inline="always")
 def update_accumulator_stack(stack, ply, ft, moving_piece, from_sq, to_sq,
                              captured_piece=-1, captured_sq=-1,
                              promotion_piece=-1, rook_from=-1, rook_to=-1):
