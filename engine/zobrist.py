@@ -115,7 +115,7 @@ def make_move_hashed(pieces, occupancy, state, move, undo, undo_hash, hash_key, 
     return legal
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True)
 def unmake_move_hashed(pieces, occupancy, state, move, undo, undo_hash, hash_key, ply):
     unmake_move(pieces, occupancy, state, move, undo, ply)
     hash_key[0] = undo_hash[ply]
