@@ -1327,7 +1327,6 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
                         phase = N_PUSH
                         continue
             phase = N_SETUP
-            continue
         elif phase == N_AFTER_NULL:
             null_score = -result
             state[SIDE] = old_side
@@ -1352,7 +1351,6 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
                 phase = N_EXIT
                 continue
             phase = N_SETUP
-            continue
         elif phase == N_AFTER_VERIFY:
             if stop_flag[0]:
                 result = 0
@@ -1365,8 +1363,8 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
                 stats[NMP_CUTOFFS] += 1
                 result = beta
                 phase = N_EXIT
-            continue
-        elif phase == N_SETUP:
+                continue
+        if phase == N_SETUP:
             # V15.1: conservative forward futility at shallow non-PV nodes.
             # Keep at least one fully searched legal move; never prune evasions.
             fp_node = False
