@@ -212,9 +212,11 @@ class UCIEngine:
                     score_text = f"mate {mate_moves if score > 0 else -mate_moves}"
                 else:
                     score_text = f"cp {score}"
+                pv = result.get("pv", ())
+                pv_text = " pv " + " ".join(pv) if pv else ""
                 send(f"info depth {result['depth']} score {score_text} "
                      f"nodes {st.total_nodes} time {int(st.elapsed * 1000)} "
-                     f"nps {st.nps}")
+                     f"nps {st.nps}{pv_text}")
 
             try:
                 result = search(fen=fen, nnue_weights=nnue_weights, max_depth=depth,
@@ -222,7 +224,7 @@ class UCIEngine:
                        verbose=False,
                        stop_flag=flag, on_depth=report,
                        position_history=position_history, node_limit=node_limit,
-                       time_manager=manager)
+                       time_manager=manager, collect_pv=True)
                 if (node_limit is not None or manager is not None) and result is not None:
                     st = result["stats"]
                     if st.total_nodes != reported_nodes:

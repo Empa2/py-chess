@@ -45,6 +45,7 @@ from .search_stats import (
     FP_ATTEMPTS, FP_ELIGIBLE, FP_CHECK_EXEMPT, FP_PRUNED,
     NODE_LIMIT, create_stats, get_stats,
 )
+from .pv import extract_pv
 from .tt import (
     create_tt,
     new_generation,
@@ -1815,7 +1816,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            check_material=True, check_repetition=True, check_stalemate=True,
            use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True, see_margin=SEE_PRUNING_MARGIN,
            use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, use_futility=True, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH,
-           *, nnue_weights=None, transposition_table=None, search_context=None, node_limit=None, time_manager=None):
+           *, nnue_weights=None, transposition_table=None, search_context=None, node_limit=None, time_manager=None, collect_pv=False):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate.
 
     node_limit counts NODES + QNODES, matching SearchStats.total_nodes.
@@ -1824,6 +1825,9 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     move, score and depth are from the last completed iteration (or a legal
     fallback with depth 0 and placeholder score 0). Callbacks only report
     completed iterations. Recursive reference kernels are unlimited.
+
+    collect_pv reconstructs a conservative legal TT-backed prefix after
+    each completed iteration; disabled by default for search benchmarks.
 
     time_manager is an optional per-go deadline policy. The caller must
     arrange the hard-stop timer on stop_flag (UCI does this); search checks
@@ -1932,6 +1936,8 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         "qnodes": 0,
         "time": 0.0,
     }
+    if collect_pv:
+        result["pv"] = ()
     t0 = perf_counter()
     for depth in range(1, max_depth + 1):
         if time_manager is not None:
@@ -2000,6 +2006,8 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             time=elapsed,
             stats=snapshot,
         )
+        if collect_pv:
+            result["pv"] = tuple(move_to_uci(m) for m in extract_pv(fen, mv, score, depth, tt))
         if verbose:
             nodes = snapshot.total_nodes
             print(
@@ -2021,6 +2029,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
                 unmake_move(pieces, occupancy, state, mv, undo, 0)
                 if legal:
                     result.update(move=int(mv), bestmove=move_to_uci(mv))
+                    # No completed iteration: leave PV empty.
                     break
         elapsed = perf_counter() - t0
         snapshot = get_stats(stats, result["depth"], elapsed)
