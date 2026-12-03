@@ -61,7 +61,8 @@ FP_ATTEMPTS = 51
 FP_ELIGIBLE = 52
 FP_CHECK_EXEMPT = 53
 FP_PRUNED = 54
-STATS_COUNT = 55
+NODE_LIMIT = 55  # Internal control slot; zero means unlimited.
+STATS_COUNT = 56
 
 
 @dataclass

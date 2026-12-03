@@ -6,6 +6,7 @@ No clock/stop/UCI yet. TT is shared between iterative-deepening passes.
 from __future__ import annotations
 
 import argparse
+from operator import index
 from pathlib import Path
 from time import perf_counter
 import numpy as np
@@ -42,11 +43,13 @@ from .search_stats import (
     Q_SEE_ELIGIBLE, Q_SEE_BELOW, Q_SEE_CHECK_EXEMPT, Q_SEE_ENDGAME_EXEMPT, Q_SEE_PRUNED,
     RFP_ATTEMPTS, RFP_CUTOFFS, RFP_SKIPPED_MATERIAL, RFP_STALEMATES,
     FP_ATTEMPTS, FP_ELIGIBLE, FP_CHECK_EXEMPT, FP_PRUNED,
-    create_stats, get_stats,
+    NODE_LIMIT, create_stats, get_stats,
 )
+from .pv import extract_pv
 from .tt import (
     create_tt,
     new_generation,
+    prepare_tt_for_search,
     probe_tt,
     store_tt,
     TT_EXACT,
@@ -494,6 +497,9 @@ Q_FRAME_SIZE = 10
 def _q_enter(pieces, occupancy, state, ply, alpha, beta, moves, undo,
              undo_hash, hash_key, hashes, acc, out, out_bias, stats, stop_flag,
              offset, checks, known_check, known_claimable):
+    if stats[NODE_LIMIT] and stats[NODES] + stats[QNODES] >= stats[NODE_LIMIT]:
+        stop_flag[0] = 1
+        return True, 0, alpha, False, 0, 0
     stats[QNODES] += 1
     if (stats[QNODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
         return True, 0, alpha, False, 0, 0
@@ -1188,6 +1194,11 @@ def _negamax_iterative(pieces, occupancy, state, depth, ply, alpha, beta,
     child_depth = child_ply = child_alpha = child_beta = child_checks = child_allow_null = resume = 0
     while True:
         if phase == N_ENTER:
+            if stats[NODE_LIMIT] and stats[NODES] + stats[QNODES] >= stats[NODE_LIMIT]:
+                stop_flag[0] = 1
+                result = 0
+                phase = N_EXIT
+                continue
             stats[NODES] += 1
             if (stats[NODES] & STOP_CHECK_MASK) == 0 and stop_flag[0]:
                 result = 0
@@ -1769,12 +1780,78 @@ def move_to_uci(move):
 # -----------------------------------------------------------------------------
 # Public interface: iterative deepening and reporting
 # -----------------------------------------------------------------------------
+class SearchContext:
+    """Reusable, exclusively owned search workspace (not a TT or model).
+
+    Use one context per worker. No concurrent or reentrant searches with
+    the same context. Scratch arrays have the same write-before-read contract
+    as the original np.empty allocations. Position state and stop flags are
+    deliberately not retained.
+    """
+
+    def __init__(self):
+        self.moves = np.empty((MAX_PLY, MAX_MOVES), dtype=np.uint16)
+        self.undo = np.empty((MAX_PLY, 7), dtype=np.int32)
+        self.undo_hash = np.empty(MAX_PLY, dtype=np.uint64)
+        self.acc = np.empty((MAX_PLY + 1, 2, HIDDEN), dtype=np.int32)
+        self.stats = create_stats()
+        self.killers = np.zeros((MAX_PLY, 2), dtype=np.uint16)
+        self.history = np.zeros((2, 64, 64), dtype=np.int32)
+        self.quiet_tried = np.zeros((MAX_PLY, MAX_MOVES), dtype=np.uint16)
+        self.see_cache = np.empty((MAX_PLY, MAX_MOVES), dtype=np.int32)
+        self.qstack = np.empty((MAX_PLY, Q_FRAME_SIZE), dtype=np.int32)
+        self.nstack = np.empty((N_MAX_FRAMES, N_FRAME_SIZE), dtype=np.int32)
+        self.nkeys = np.empty(N_MAX_FRAMES, dtype=np.uint64)
+
+    def reset(self):
+        """Restore exactly the zero-initialized buffers of a fresh search."""
+        self.stats.fill(0)
+        self.killers.fill(0)
+        self.history.fill(0)
+        self.quiet_tried.fill(0)
+
+
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            stop_flag=None, on_depth=None, position_history=None,
            check_material=True, check_repetition=True, check_stalemate=True,
            use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True, see_margin=SEE_PRUNING_MARGIN,
-           use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, use_futility=True, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH):
-    """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
+           use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, use_futility=True, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH,
+           *, nnue_weights=None, transposition_table=None, search_context=None, node_limit=None, time_manager=None, collect_pv=False):
+    """Fixed-depth iterative deepening. Score is STM centipawns, unless mate.
+
+    node_limit counts NODES + QNODES, matching SearchStats.total_nodes.
+    Root calls and legal-move probes are not counted separately. A bounded
+    result reports actual work, including any interrupted iteration; its
+    move, score and depth are from the last completed iteration (or a legal
+    fallback with depth 0 and placeholder score 0). Callbacks only report
+    completed iterations. Recursive reference kernels are unlimited.
+
+    collect_pv reconstructs a conservative legal TT-backed prefix after
+    each completed iteration; disabled by default for search benchmarks.
+
+    time_manager is an optional per-go deadline policy. The caller must
+    arrange the hard-stop timer on stop_flag (UCI does this); search checks
+    both deadlines at Python iteration boundaries and hard before retries.
+
+    nnue_weights may be a preloaded tuple from load_nnue(); it is borrowed
+    read-only by convention. Supply either net_path or nnue_weights, not both.
+    A supplied SearchContext reuses storage, not position-dependent values.
+    The caller must exclusively own it until search returns, including callbacks.
+    If a caller-owned
+    transposition_table is supplied, its capacity overrides tt_mb. Prior-search
+    hash moves survive, but prior-search bounds cannot cut off positive-depth
+    nodes. The caller must exclusively own the table during search and clear
+    it when changing models or starting a new game.
+    """
+    if node_limit is not None:
+        if isinstance(node_limit, (bool, np.bool_)):
+            raise ValueError("node_limit must be a positive integer")
+        try:
+            node_limit = index(node_limit)
+        except TypeError as exc:
+            raise ValueError("node_limit must be a positive integer") from exc
+        if not 1 <= node_limit <= np.iinfo(np.int64).max:
+            raise ValueError("node_limit must be in [1, 2**63 - 1]")
     checks = ((CHECK_MATERIAL if check_material else 0)
               | (CHECK_REPETITION if check_repetition else 0)
               | (CHECK_STALEMATE if check_stalemate else 0)
@@ -1804,16 +1881,21 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     # Validate parameters before loading the model and allocating stacks.
     if max_depth < 1 or max_depth >= MAX_PLY - 2:
         raise ValueError(f"max_depth must be in [1, {MAX_PLY - 3}]")
-    if net_path is None:
-        net_path = Path(__file__).resolve().parents[1] / "nets" / "nnue_128_v1.bin"
-    # Load the network and create the starting position.
-    ft, bias, out, out_bias = load_nnue(net_path)
+    if nnue_weights is not None:
+        if net_path is not None:
+            raise ValueError("Supply either net_path or nnue_weights, not both")
+        ft, bias, out, out_bias = nnue_weights
+    else:
+        if net_path is None:
+            net_path = Path(__file__).resolve().parents[1] / "nets" / "nnue_128_v1.bin"
+        ft, bias, out, out_bias = load_nnue(net_path)
     pieces, occupancy, state = load_fen(fen)
 
-    # Preallocate all per-ply storage once (Numba-friendly).
-    moves = np.empty((MAX_PLY, MAX_MOVES), dtype=np.uint16)
-    undo = np.empty((MAX_PLY, 7), dtype=np.int32)
-    undo_hash = np.empty(MAX_PLY, dtype=np.uint64)
+    # Reuse workspace only; each search still owns fresh board and hash history.
+    context = SearchContext() if search_context is None else search_context
+    if search_context is not None:
+        context.reset()
+    moves, undo, undo_hash = context.moves, context.undo, context.undo_hash
     key = np.array(
         [compute_hash(pieces, state[0], state[1], state[2])],
         dtype=np.uint64,
@@ -1832,19 +1914,19 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     hashes = np.zeros(offset + MAX_PLY + 1, dtype=np.uint64)
     hashes[:offset] = prior
     hashes[offset] = key[0]
-    acc = np.empty((MAX_PLY + 1, 2, HIDDEN), dtype=np.int32)
+    acc = context.acc
     refresh_accumulators(pieces, ft, bias, acc[0])
 
     # Keep TT across all depths in iterative deepening.
-    tt = create_tt(tt_mb)
-    stats = create_stats()
-    killers = np.zeros((MAX_PLY, 2), dtype=np.uint16)
-    history = np.zeros((2, 64, 64), dtype=np.int32)
-    quiet_tried = np.zeros((MAX_PLY, MAX_MOVES), dtype=np.uint16)
-    see_cache = np.empty((MAX_PLY, MAX_MOVES), dtype=np.int32)
-    qstack = np.empty((MAX_PLY, Q_FRAME_SIZE), dtype=np.int32)
-    nstack = np.empty((N_MAX_FRAMES, N_FRAME_SIZE), dtype=np.int32)
-    nkeys = np.empty(N_MAX_FRAMES, dtype=np.uint64)
+    if transposition_table is None:
+        tt = create_tt(tt_mb)
+    else:
+        tt = transposition_table
+        prepare_tt_for_search(tt)
+    stats, killers, history = context.stats, context.killers, context.history
+    stats[NODE_LIMIT] = 0 if node_limit is None else node_limit
+    quiet_tried, see_cache = context.quiet_tried, context.see_cache
+    qstack, nstack, nkeys = context.qstack, context.nstack, context.nkeys
     result = {
         "bestmove": "0000",
         "move": 0,
@@ -1854,10 +1936,19 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         "qnodes": 0,
         "time": 0.0,
     }
+    if collect_pv:
+        result["pv"] = ()
     t0 = perf_counter()
     for depth in range(1, max_depth + 1):
-        if stop_flag[0]:
+        if time_manager is not None:
+            if time_manager.should_stop_hard():
+                stop_flag[0] = 1
+            if depth > 1 and time_manager.should_stop_soft():
+                break
+        if stop_flag[0] or (node_limit is not None and stats[NODES] + stats[QNODES] >= node_limit):
             break
+        iteration_started = (time_manager.elapsed()
+                             if time_manager is not None and time_manager.adaptive else None)
         new_generation(tt)
         # A full window at depth 1, then a narrow window around the last
         # completed score. Never center a window on a mate score.
@@ -1874,12 +1965,21 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         # killers and statistics across retries; only a successful, fully
         # resolved search is reported via on_depth / UCI.
         while True:
+            if time_manager is not None and time_manager.should_stop_hard():
+                stop_flag[0] = 1
+            if stop_flag[0]:
+                break
+            if node_limit is not None and stats[NODES] + stats[QNODES] >= node_limit:
+                stop_flag[0] = 1
+                break
             stats[ASPIRATION_ROOT_SEARCHES] += 1
             mv, score = _root(
                 pieces, occupancy, state, depth, alpha, beta, moves, undo,
                 undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
                 stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin, rfp_margin, rfp_max_depth, futility_config, qstack, nstack, nkeys,
             )
+            if time_manager is not None and time_manager.should_stop_hard():
+                stop_flag[0] = 1
             if stop_flag[0]:
                 break
             if score <= alpha and alpha > -INF:
@@ -1908,6 +2008,8 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             time=elapsed,
             stats=snapshot,
         )
+        if collect_pv:
+            result["pv"] = tuple(move_to_uci(m) for m in extract_pv(fen, mv, score, depth, tt))
         if verbose:
             nodes = snapshot.total_nodes
             print(
@@ -1917,8 +2019,26 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             )
         if on_depth is not None:
             on_depth(result.copy())
+        if iteration_started is not None:
+            time_manager.record_iteration(int(mv), int(score), time_manager.elapsed() - iteration_started)
         if mv == 0 or abs(score) >= MATE_SCORE - MAX_PLY:
             break
+    if node_limit is not None or time_manager is not None:
+        # Stop/unwind restores the board. Legal fallback is not a counted node.
+        if result["depth"] == 0:
+            count = generate_moves(pieces, occupancy, state, moves[0])
+            for i in range(count):
+                mv = moves[0, i]
+                legal = make_move(pieces, occupancy, state, mv, undo, 0)
+                unmake_move(pieces, occupancy, state, mv, undo, 0)
+                if legal:
+                    result.update(move=int(mv), bestmove=move_to_uci(mv))
+                    # No completed iteration: leave PV empty.
+                    break
+        elapsed = perf_counter() - t0
+        snapshot = get_stats(stats, result["depth"], elapsed)
+        result.update(nodes=snapshot.nodes, qnodes=snapshot.qnodes,
+                      time=elapsed, stats=snapshot)
     return result
 
 
@@ -1926,6 +2046,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--fen", default=START_FEN)
     parser.add_argument("--depth", type=int, default=4)
+    parser.add_argument("--nodes", type=int, default=None)
     parser.add_argument("--net", default=None)
     parser.add_argument("--tt-mb", type=float, default=32)
     parser.add_argument("--no-material", action="store_true", help="PROFILE ONLY: skip dead-position detection")
@@ -1946,6 +2067,7 @@ if __name__ == "__main__":
     parser.add_argument("--dynamic-lmr", action="store_true", help="Opt into experimental dynamic LMR")
     args = parser.parse_args()
     print(search(args.fen, args.net, args.depth, args.tt_mb,
+                 node_limit=args.nodes,
                  check_material=not args.no_material,
                  check_repetition=not args.no_repetition,
                  check_stalemate=not args.no_stalemate,

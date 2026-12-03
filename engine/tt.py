@@ -62,6 +62,17 @@ def clear_tt(tt):
     tt[GENERATION][0] = 0
 
 
+def prepare_tt_for_search(tt):
+    """Retain hash moves, invalidate positive-depth bounds from earlier searches.
+
+    Repetition and halfmove context are not in the position key. Depth zero
+    entries remain available for ordering; search probes for bounds only at
+    positive depth. Empty slots (-1) remain empty. No allocation or change
+    to the compiled probe/store path. Call only when no search owns the TT.
+    """
+    np.minimum(tt[DEPTHS], 0, out=tt[DEPTHS])
+
+
 def new_generation(tt):
     """Call once at the beginning of each new root search."""
     tt[GENERATION][0] = np.uint8((int(tt[GENERATION][0]) + 1) & 255)
