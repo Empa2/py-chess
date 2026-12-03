@@ -11,11 +11,12 @@ from pathlib import Path
 
 import numpy as np
 
-from engine.board import START_FEN, SIDE, board_to_fen, load_fen
+from engine.board import START_FEN, SIDE, CASTLING, EN_PASSANT, board_to_fen, load_fen
 from engine.constants import WHITE
 from engine.make_move import make_move, unmake_move
 from engine.movegen import generate_moves
 from engine.search import MAX_PLY, MATE_SCORE, move_to_uci, search
+from engine.zobrist import compute_hash
 
 
 ENGINE_NAME = "PyChess NNUE v16.0.0"
@@ -27,9 +28,13 @@ def send(message):
     print(message, flush=True)
 
 
-def apply_uci_moves(fen: str, tokens: list[str]) -> str:
-    """Apply and validate moves including castles, EP and promotions."""
+def apply_uci_moves(fen: str, tokens: list[str]) -> tuple[str, tuple[int, ...]]:
+    """Return final FEN and consecutive position keys, including the root.
+
+    History starts at the supplied FEN; earlier positions are unknown.
+    """
     pieces, occupancy, state = load_fen(fen)
+    history = [int(compute_hash(pieces, state[SIDE], state[CASTLING], state[EN_PASSANT]))]
     moves = np.empty(MAX_MOVES, dtype=np.uint16)
     undo = np.empty((1, 6), dtype=np.int32)
     for uci in tokens:
@@ -46,7 +51,8 @@ def apply_uci_moves(fen: str, tokens: list[str]) -> str:
             unmake_move(pieces, occupancy, state, move, undo, 0)
         if not found:
             raise ValueError(f"Illegal UCI move: {uci}")
-    return board_to_fen(pieces, occupancy, state)
+        history.append(int(compute_hash(pieces, state[SIDE], state[CASTLING], state[EN_PASSANT])))
+    return (board_to_fen(pieces, occupancy, state) if tokens else fen, tuple(history))
 
 
 def first_legal_move(fen: str) -> str:
@@ -64,7 +70,7 @@ def first_legal_move(fen: str) -> str:
     return "0000"
 
 
-def parse_position(command: str) -> str:
+def parse_position(command: str) -> tuple[str, tuple[int, ...]]:
     tokens = command.split()[1:]
     if not tokens:
         raise ValueError("position requires startpos or fen")
@@ -79,8 +85,7 @@ def parse_position(command: str) -> str:
     else:
         raise ValueError("position requires startpos or fen")
     if not rest:
-        load_fen(fen)
-        return fen
+        return apply_uci_moves(fen, [])
     if rest[0] != "moves":
         raise ValueError("Expected moves after position")
     return apply_uci_moves(fen, rest[1:])
@@ -115,7 +120,7 @@ def parse_go(command: str, fen: str):
 
 class UCIEngine:
     def __init__(self):
-        self.fen = START_FEN
+        self.fen, self.position_history = parse_position("position startpos")
         self.net = str(
     Path(__file__).resolve().parent
     / "nets"
@@ -143,6 +148,7 @@ class UCIEngine:
         self.search_id += 1
         ident = self.search_id
         fen = self.fen
+        position_history = self.position_history  # Immutable snapshot for worker.
         depth, limit = parse_go(command, fen)
         flag = np.zeros(1, dtype=np.int32)
         self.stop_flag = flag
@@ -168,7 +174,8 @@ class UCIEngine:
             try:
                 search(fen=fen, net_path=self.net, max_depth=depth,
                        tt_mb=self.hash_mb, verbose=False,
-                       stop_flag=flag, on_depth=report)
+                       stop_flag=flag, on_depth=report,
+                       position_history=position_history)
                 if best is None:
                     best = first_legal_move(fen)
                 send(f"bestmove {best}")
@@ -224,10 +231,10 @@ class UCIEngine:
                 self.warmed_up = False
         elif op == "ucinewgame":
             self.stop(join=True)
-            self.fen = START_FEN
+            self.fen, self.position_history = parse_position("position startpos")
         elif op == "position":
             self.stop(join=True)
-            self.fen = parse_position(command)
+            self.fen, self.position_history = parse_position(command)
         elif op == "go":
             self.start(command)
         elif op == "stop":
