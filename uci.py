@@ -20,6 +20,7 @@ from engine.search import MAX_PLY, MATE_SCORE, SearchContext, move_to_uci, searc
 from engine.zobrist import compute_hash
 from engine.tt import create_tt, clear_tt
 from engine.time_manager import TimeManager, allocate_time
+from engine.deadline_watchdog import DeadlineWatchdog
 
 
 ENGINE_NAME = "PyChess NNUE v16.0.0"
@@ -169,17 +170,20 @@ class UCIEngine:
     def stop(self, join=False):
         if self.stop_flag is not None:
             self.stop_flag[0] = 1
-        if self.timer is not None:
-            self.timer.cancel()
+        timer = self.timer
+        if timer is not None:
+            timer.cancel()
+        if join:
+            if self.thread is not None:
+                self.thread.join()
+            if timer is not None:
+                timer.join()
             self.timer = None
-        if join and self.thread is not None:
-            self.thread.join()
 
     def start(self, command):
         started_at = perf_counter()
         self.stop(join=True)
         self.search_id += 1
-        ident = self.search_id
         fen = self.fen
         position_history = self.position_history  # Immutable snapshot for worker.
         depth, budget, node_limit = parse_go_budget(command, fen)
@@ -241,19 +245,22 @@ class UCIEngine:
                 print(f"UCI search error: {exc}", file=sys.stderr, flush=True)
                 send(f"bestmove {best or first_legal_move(fen)}")
             finally:
-                if self.timer is not None and ident == self.search_id:
-                    self.timer.cancel()
+                if timer is not None:
+                    timer.cancel()
+                    timer.join()
 
         # A search runs in another thread. The JIT search kernels release the GIL.
         self.thread = threading.Thread(target=run, daemon=True)
+        timer = None
         if manager is not None:
             delay = manager.remaining_hard()
             if delay <= 0:
                 flag[0] = 1
             else:
-                self.timer = threading.Timer(delay, lambda: flag.__setitem__(0, 1))
-                self.timer.daemon = True
-                self.timer.start()
+                timer = DeadlineWatchdog(manager.started_at + manager.budget.hard,
+                                         lambda: flag.__setitem__(0, 1))
+                self.timer = timer
+                timer.start()
         self.thread.start()
 
     def handle(self, command):
