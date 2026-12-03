@@ -7,18 +7,19 @@ from __future__ import annotations
 
 import sys
 import threading
+from time import perf_counter
 from pathlib import Path
 
 import numpy as np
 
 from engine.board import START_FEN, SIDE, CASTLING, EN_PASSANT, board_to_fen, load_fen
-from engine.constants import WHITE
 from engine.make_move import make_move, unmake_move
 from engine.movegen import generate_moves
 from engine.nnue import load_nnue
 from engine.search import MAX_PLY, MATE_SCORE, SearchContext, move_to_uci, search
 from engine.zobrist import compute_hash
 from engine.tt import create_tt, clear_tt
+from engine.time_manager import TimeManager, allocate_time
 
 
 ENGINE_NAME = "PyChess NNUE v16.0.0"
@@ -109,24 +110,26 @@ def _go_params(command: str):
     return tokens, params
 
 
-def parse_go(command: str, fen: str):
-    """Return depth and wall-clock budget; retain the existing two-value API."""
+def parse_go_budget(command: str, fen: str):
+    """Return depth, time budget and node limit for the UCI adapter."""
     tokens, params = _go_params(command)
     depth = max(1, min(params.get("depth", MAX_PLY - 3), MAX_PLY - 3))
-    if "movetime" in params:
-        return depth, max(.001, params["movetime"] / 1000)
-    if "infinite" in tokens:
-        return depth, None
-    side = int(load_fen(fen)[2][SIDE])
-    remaining = params.get("wtime" if side == WHITE else "btime")
-    increment = params.get("winc" if side == WHITE else "binc", 0)
-    if remaining is None:
-        return (depth if "depth" in params or "nodes" in params else 6), None
-    moves_to_go = max(1, params.get("movestogo", 30))
-    # Conservative initial time management. Must leave reserve for the rest of the game.
-    allowance = remaining / moves_to_go + increment * 0.7
-    allowance = min(allowance, max(1, remaining - 100))
-    return depth, max(.001, allowance / 1000)
+    side = fen.split()[1]
+    remaining = params.get("wtime" if side == "w" else "btime")
+    increment = params.get("winc" if side == "w" else "binc", 0)
+    budget = allocate_time(movetime=params.get("movetime"),
+                           infinite="infinite" in tokens,
+                           remaining=remaining, increment=increment,
+                           moves_to_go=params.get("movestogo", 30))
+    if budget.hard is None and "infinite" not in tokens and "depth" not in params and "nodes" not in params:
+        depth = 6
+    return depth, budget, params.get("nodes")
+
+
+def parse_go(command: str, fen: str):
+    """Compatibility API: depth and hard wall-clock budget in seconds."""
+    depth, budget, _ = parse_go_budget(command, fen)
+    return depth, budget.hard
 
 
 class UCIEngine:
@@ -172,13 +175,14 @@ class UCIEngine:
             self.thread.join()
 
     def start(self, command):
+        started_at = perf_counter()
         self.stop(join=True)
         self.search_id += 1
         ident = self.search_id
         fen = self.fen
         position_history = self.position_history  # Immutable snapshot for worker.
-        depth, limit = parse_go(command, fen)
-        node_limit = _go_params(command)[1].get("nodes")
+        depth, budget, node_limit = parse_go_budget(command, fen)
+        manager = TimeManager(budget, started_at=started_at) if budget.hard is not None else None
         try:
             nnue_weights = self._get_nnue_weights()
             transposition_table = self._get_transposition_table()
@@ -217,8 +221,9 @@ class UCIEngine:
                        transposition_table=transposition_table, search_context=search_context,
                        verbose=False,
                        stop_flag=flag, on_depth=report,
-                       position_history=position_history, node_limit=node_limit)
-                if node_limit is not None and result is not None:
+                       position_history=position_history, node_limit=node_limit,
+                       time_manager=manager)
+                if (node_limit is not None or manager is not None) and result is not None:
                     st = result["stats"]
                     if st.total_nodes != reported_nodes:
                         send(f"info nodes {st.total_nodes} time {int(st.elapsed * 1000)} nps {st.nps}")
@@ -235,10 +240,14 @@ class UCIEngine:
 
         # A search runs in another thread. The JIT search kernels release the GIL.
         self.thread = threading.Thread(target=run, daemon=True)
-        if limit is not None:
-            self.timer = threading.Timer(limit, lambda: flag.__setitem__(0, 1))
-            self.timer.daemon = True
-            self.timer.start()
+        if manager is not None:
+            delay = manager.remaining_hard()
+            if delay <= 0:
+                flag[0] = 1
+            else:
+                self.timer = threading.Timer(delay, lambda: flag.__setitem__(0, 1))
+                self.timer.daemon = True
+                self.timer.start()
         self.thread.start()
 
     def handle(self, command):

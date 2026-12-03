@@ -1815,7 +1815,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            check_material=True, check_repetition=True, check_stalemate=True,
            use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True, see_margin=SEE_PRUNING_MARGIN,
            use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, use_futility=True, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH,
-           *, nnue_weights=None, transposition_table=None, search_context=None, node_limit=None):
+           *, nnue_weights=None, transposition_table=None, search_context=None, node_limit=None, time_manager=None):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate.
 
     node_limit counts NODES + QNODES, matching SearchStats.total_nodes.
@@ -1824,6 +1824,10 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     move, score and depth are from the last completed iteration (or a legal
     fallback with depth 0 and placeholder score 0). Callbacks only report
     completed iterations. Recursive reference kernels are unlimited.
+
+    time_manager is an optional per-go deadline policy. The caller must
+    arrange the hard-stop timer on stop_flag (UCI does this); search checks
+    both deadlines at Python iteration boundaries and hard before retries.
 
     nnue_weights may be a preloaded tuple from load_nnue(); it is borrowed
     read-only by convention. Supply either net_path or nnue_weights, not both.
@@ -1930,6 +1934,11 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     }
     t0 = perf_counter()
     for depth in range(1, max_depth + 1):
+        if time_manager is not None:
+            if time_manager.should_stop_hard():
+                stop_flag[0] = 1
+            if depth > 1 and time_manager.should_stop_soft():
+                break
         if stop_flag[0] or (node_limit is not None and stats[NODES] + stats[QNODES] >= node_limit):
             break
         new_generation(tt)
@@ -1948,6 +1957,10 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         # killers and statistics across retries; only a successful, fully
         # resolved search is reported via on_depth / UCI.
         while True:
+            if time_manager is not None and time_manager.should_stop_hard():
+                stop_flag[0] = 1
+            if stop_flag[0]:
+                break
             if node_limit is not None and stats[NODES] + stats[QNODES] >= node_limit:
                 stop_flag[0] = 1
                 break
@@ -1957,6 +1970,8 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
                 undo_hash, key, hashes, acc, ft, out, out_bias, tt, stats,
                 stop_flag, killers, history, quiet_tried, see_cache, offset, checks, see_margin, rfp_margin, rfp_max_depth, futility_config, qstack, nstack, nkeys,
             )
+            if time_manager is not None and time_manager.should_stop_hard():
+                stop_flag[0] = 1
             if stop_flag[0]:
                 break
             if score <= alpha and alpha > -INF:
@@ -1996,7 +2011,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             on_depth(result.copy())
         if mv == 0 or abs(score) >= MATE_SCORE - MAX_PLY:
             break
-    if node_limit is not None:
+    if node_limit is not None or time_manager is not None:
         # Stop/unwind restores the board. Legal fallback is not a counted node.
         if result["depth"] == 0:
             count = generate_moves(pieces, occupancy, state, moves[0])
