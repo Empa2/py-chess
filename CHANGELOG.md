@@ -2,6 +2,75 @@
 
 This document records engine generations, important experiments and maintenance changes. Version numbers refer to development generations or Git tags where available. Experimental variants are not necessarily separate releases. Historical results are retained for context and are not proof of Elo improvements.
 
+## V17.0.0 — Search lifecycle, adaptive time management and UCI robustness
+
+Merged into `main` and tagged `v17.0.0` at `17fb5dc` on the reported local repository; main is synchronized with origin/main. The remote tag itself has not been independently checked.
+
+### Added and changed
+
+- V17a.1 (`bd7bcc1`): forward UCI game history to search, without reconstructing unknown history before a FEN.
+- V17a.2 (`c4bee00`): reuse NNUE weights across UCI searches.
+- V17a.3 (`3d28d81`): retain TT allocation and hash moves with conservative depth reset between searches.
+- V17a.4 (`827d922`): reuse search workspace buffers while resetting per-search state.
+- V17a.5 (`dc63aff`): lifecycle and persistent-resource tests.
+- V17b.1 (`e53eb38`): exact node budgets using the existing NODES + QNODES accounting convention; root and legal probes are not separate nodes.
+- V17b.2 (`aa55e1a`): separate time manager, soft/hard limits and explicit movetime handling.
+- V17b.4 (`9d5636b`): validated TT-based PV reconstruction and UCI reporting; retain the last completed result when interrupted.
+- V17b.3 (`384cbfa`): adaptive soft limit using best-move/score stability and predicted iteration cost; unchanged hard limit; `AdaptiveTime` A/B option. Explicit depth, nodes and movetime searches are not adapted. Includes the adaptive benchmark warm-up fix as used locally.
+- V17b.6 (`4afb7b6`): cancellable absolute-deadline watchdog and legacy/watchdog latency comparison.
+- V17b.5 (`484cdf3`): subprocess-based UCI tests (committed after V17b.6).
+
+### Fixed-depth performance
+
+40 positions, depth 8, static LMR. All listed runs reported 12,628,329 nodes and 6,152,765 qnodes (48.72%). Historical separate runs, not a controlled ABBA comparison.
+
+| Stage | Weighted NPS | Search time (s) |
+| --- | ---: | ---: |
+| V16 | 1,173,810 | — |
+| V17a.1 | 1,172,563 | 10.770 |
+| V17a.2 | 1,167,630 | 10.815 |
+| V17a.3 | 1,183,800 | 10.668 |
+| V17a.4 | 1,199,064 | 10.532 |
+| V17b.1 (retest) | 1,183,484 | 10.670 |
+| V17b.2 | 1,176,283 | 10.736 |
+| V17b.4 | 1,193,445 | 10.581 |
+| V17b.3 | 1,194,696 | 10.570 |
+| V17b.6 | 1,187,450 | 10.635 |
+
+Final throughput is +1.16% versus historical V16; no material fixed-depth regression observed. Aggregate counts alone do not establish deterministic per-position parity. PV is disabled in the ordinary benchmark and no watchdog is active.
+
+### Resource reuse and adaptive allocation
+
+Early microbenchmarks reported NNUE reuse saving roughly 0.2 ms per search; reusable buffer savings were only a few microseconds and within noise. Persistent TT reuse changed one score in a ten-position depth-7 comparison despite matching best moves, consistent with possible selective-search ordering effects; exact parity is not assumed.
+
+| Remaining clock | Static median wall (ms) | Adaptive median wall (ms) | Static mean depth | Adaptive mean depth | Static nodes | Adaptive nodes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6 s | 327.961 | 211.524 | 7.83 | 7.75 | 5,372,173 | 3,377,241 |
+| 30 s | 1,689.049 | 1,096.933 | 9.50 | 9.50 | 26,852,206 | 17,091,357 |
+
+Four positions, three repetitions each per clock setting, alternating order and cleared TT. Same best move in 24/24 comparisons, same score and completed depth in 23/24. Median wall savings about 35%; maximum observed hard overshoot zero for adaptive runs. One static run completed a deeper iteration than adaptive, illustrating conservative prediction. No Elo conclusion follows from this sample.
+
+### Watchdog precision (Windows)
+
+20 repetitions per budget per timer; values are wall-clock overshoot in ms, median/max.
+
+| Movetime | Legacy | Watchdog |
+| ---: | ---: | ---: |
+| 10 ms | 1.142 / 11.881 | 0.119 / 0.223 |
+| 50 ms | 4.695 / 17.921 | 0.182 / 0.228 |
+| 100 ms | 9.420 / 17.647 | 0.199 / 0.482 |
+| 500 ms | 1.684 / 17.986 | 0.195 / 0.380 |
+| 1,000 ms | 2.202 / 14.980 | 0.199 / 0.296 |
+
+Additional 100 repetitions per budget: 10 ms (0.139 / 0.235), 50 ms (0.175 / 0.405), 100 ms (0.192 / 0.503). All 300 timers fired. Median deadline lateness was 0–0.001 ms. Observed timings are not guarantees; OS scheduling, cold JIT and CPU load can increase latency. Active watchdog CPU cost remains unmeasured.
+
+### Correctness and release validation
+
+- Final node-limit benchmark: 1, 1,000, 10,000, 100,000 and 1,000,000 nodes, three runs each; exact budgets and deterministic results in all 15 runs. Depths 0, 2, 5, 7 and 9 respectively.
+- Manual UCI start-position search: PV length matched depth for all depths 1–12; final PV started with `e2e4`, matching bestmove.
+- New lifecycle, adaptive time, deadline and subprocess tests are included; final full Windows pytest count has not been supplied. Cross-platform watchdog validation and independent move-legality verification remain follow-up work.
+- No V17 playing-strength improvement has been established. V18 will provide reproducible paired-game testing before further heuristic tuning.
+
 ## V16.0.0 — Iterative search and persistent JIT caching
 
 ### Added
@@ -43,7 +112,7 @@ The final ABBA benchmark (depth 8, dynamic LMR, ten repetitions per position) me
 
 ### Experiment history
 
-Development took place on `experiment/search-jit-cache`. Initial iterative quiescence was slower than recursive search. Iterative negamax and subsequent stack/control-flow optimizations recovered throughput. Selective continuation storage, redundant-field removal, push/pop refactoring, hashed-unmake inlining and NNUE evaluator array-view removal were tested and reverted when they did not improve measured performance. The retained final search experiment is tagged `exp-niter-v8` (commit `19cd004`). The V16 release tag is to be created after final integration.
+Development took place on `experiment/search-jit-cache`. Initial iterative quiescence was slower than recursive search. Iterative negamax and subsequent stack/control-flow optimizations recovered throughput. Selective continuation storage, redundant-field removal, push/pop refactoring, hashed-unmake inlining and NNUE evaluator array-view removal were tested and reverted when they did not improve measured performance. The retained final search experiment is tagged `exp-niter-v8` (commit `19cd004`). The V16 release was tagged `v16.0.0` (6c6879c).
 
 ## V15.0.1 — Project maintenance
 
@@ -59,7 +128,7 @@ Development took place on `experiment/search-jit-cache`. Initial iterative quies
 - Portable Windows launcher with optional local virtual environment support and Python 3.14 fallback.
 - Benchmark CLI reports the selected configuration; existing search defaults and CSV format are preserved.
 
-No search algorithm or NNUE changes are intended during this maintenance phase. The updated benchmark tools were reported to work locally. A new maintenance release tag is not assumed to exist yet.
+No search algorithm or NNUE changes are intended during this maintenance phase. The updated benchmark tools were reported to work locally. The maintenance release was tagged `v15.0.1` (440ca87).
 
 ## V15 — Forward futility pruning
 

@@ -2,7 +2,7 @@
 
 A UCI chess engine written in Python, with Numba JIT compilation, bitboard-based move generation and incremental NNUE evaluation. The project explores chess search algorithms, correctness testing and reproducible performance experiments while keeping the engine implementation in Python.
 
-The current development generation is V16.0.0, which introduces an iterative search architecture with persistent Numba JIT caching. See [CHANGELOG.md](CHANGELOG.md) for the version history and experimental results.
+The current tagged release is V17.0.0 (17fb5dc), which builds on V16’s iterative search and persistent Numba JIT caching with reusable search resources, game-history forwarding, adaptive time management and validated UCI principal variations. See [CHANGELOG.md](CHANGELOG.md) for the version history and experimental results.
 
 ## Engine architecture
 
@@ -12,7 +12,7 @@ The current development generation is V16.0.0, which introduces an iterative sea
 - Quantized Chess768 NNUE with 768 input features and 128 hidden units, using incremental accumulator updates.
 - Numba-compiled search, move generation and evaluation routines.
 - Explicit continuation stacks for negamax and quiescence, with persistent caching of the root and both iterative search kernels. Recursive reference functions remain available for regression tests.
-- UCI interface with time management and cooperative search cancellation.
+- UCI interface with game-history forwarding, persistent NNUE weights and TT, reusable search buffers, node limits, soft/hard deadlines, adaptive time allocation, validated TT-based principal variations and a cancellable deadline watchdog.
 
 ### Search features
 
@@ -76,17 +76,17 @@ go depth 5
 quit
 ```
 
-The first run with an empty Numba cache may take longer due to compilation. Subsequent processes can reuse compatible cached search kernels; a new environment or changed source may require recompilation. For a UCI-compatible GUI, configure the launcher as a UCI engine. The `Hash` and `NNUEFile` options configure TT size and the network path.
+The first run with an empty Numba cache may take longer due to compilation. Subsequent processes can reuse compatible cached search kernels; a new environment or changed source may require recompilation. For a UCI-compatible GUI, configure the launcher as a UCI engine. The `Hash` and `NNUEFile` options configure TT size and the network path. `AdaptiveTime` toggles adaptive clock allocation (enabled by default). `go nodes N`, `go depth N` and `go movetime N` support explicit search budgets; ordinary clock-based searches use soft and hard limits. UCI info includes a validated PV, which may be shorter than the completed depth. Wait for `readyok` before timed searches to reduce cold-JIT effects.
 
 ## Benchmarking
 
 Run a fixed-depth benchmark from the repository root:
 
 ```powershell
-py -m benchmarks.benchmark_search --positions tests/data/search/positions.epd --depth 7 --repeats 3 --static-lmr --name V16
+py -m benchmarks.benchmark_search --positions tests/data/search/positions.epd --depth 7 --repeats 3 --static-lmr --name V17
 ```
 
-This writes `benchmarks/results/V16_d7.csv`. An explicit `--csv` path overrides the automatically generated name. Use `--help` to see the available search switches. Specify `--static-lmr` to match the normal engine configuration: the benchmark CLI otherwise defaults to dynamic LMR.
+This writes `benchmarks/results/V17_d7.csv`. An explicit `--csv` path overrides the automatically generated name. Use `--help` to see the available search switches. Specify `--static-lmr` to match the normal engine configuration: the benchmark CLI otherwise defaults to dynamic LMR.
 
 Example: isolate forward futility pruning using the same executable code and position set.
 
@@ -132,6 +132,22 @@ A separate `py -m engine.search --depth 3` startup experiment measured 45.22 s w
 
 No V16 playing-strength gain has been established by engine matches. In the historical V15.2c depth-7 run, weighted throughput was about 1.09 million nodes/s. V15's preliminary 100-game match against V14 scored 47%, with an estimated Elo difference of -20.9 +/- 52.2 from Cute Chess. No strength gain has been established.
 
+### V17 search lifecycle and time management validation
+
+The final Windows fixed-depth benchmark used 40 positions, depth 8, static LMR and three repetitions per position. V16 and V17 reported 12,628,329 total nodes and 6,152,765 quiescence nodes each. The historical V16 throughput was 1,173,810 NPS; final V17 measured 1,187,450 NPS (10.635 s, +1.16% versus V16). These separate runs are not a controlled speed comparison, and matching aggregate counts alone do not prove per-position parity.
+
+The watchdog reduced median wall-clock overshoot to 0.139–0.192 ms over 300 warm searches (100 each at 10, 50 and 100 ms); the largest observed overshoot was 0.503 ms. These are measurements, not guaranteed deadlines. Fixed-depth tests do not measure active-watchdog CPU overhead.
+
+Adaptive allocation reduced median wall time by about 35% in a four-position paired benchmark at 6 s and 30 s remaining clock time, with the same best move in 24/24 comparisons. This is not a strength test. Node-limit tests at budgets from 1 to 1,000,000 nodes had zero overshoot in all 15 final runs; the UCI start-position PV test returned a full-length legal-looking line at each depth 1–12, with the final PV starting with the reported best move.
+
+```powershell
+py -m benchmarks.benchmark_node_limit --repeats 3 --tt-mb 32
+py -m benchmarks.benchmark_adaptive_time --remaining 6000 --repeats 3 --tt-mb 32
+py -m benchmarks.benchmark_stop_latency --timer watchdog --limits 10 50 100 --repeats 100 --tt-mb 32
+```
+
+See the changelog for detailed V17 measurements and limitations. No V17 Elo gain has been established.
+
 ## Engine matches
 
 Use Cute Chess CLI with separate engine directories (for example, Git worktrees), the same NNUE network, paired openings from `openings.epd`, and matching time controls. The historical V14 launcher is named `run_engine.bat`; current versions use `start_engine.bat`. Verify that each engine returns `readyok` and a legal best move before starting a match.
@@ -148,6 +164,8 @@ py -m benchmarks.check_zugzwang --depth 8
 
 The V16 candidate passed 1,279 tests with one skipped and no failures. Manual UCI checks covered depth-limited search, time-limited search, infinite search and cancellation.
 
+V17 adds lifecycle, node/time-limit, adaptive-time, PV, watchdog and subprocess UCI tests. The final full Windows pytest result has not been recorded in this documentation.
+
 Tests cover move generation, perft, bitboards, attacks, hashing, NNUE, draw rules, TT, search integration and pruning safeguards. Fixed-depth regressions compare best moves, raw scores, node counts and search statistics. Playing strength requires separate match testing.
 
 ## Project structure
@@ -161,6 +179,9 @@ engine/                 Core board, evaluation and search modules
   nnue_accumulator.py   Incremental accumulator updates
   see.py                Static exchange evaluation
   tt.py                 Transposition table
+  time_manager.py       Static and adaptive time allocation
+  deadline_watchdog.py  Cancellable hard-deadline watchdog
+  pv.py                 Validated TT-based principal variation
 benchmarks/             Search benchmarks, comparison and codegen inspection tools
 tests/                  Regression tests and position data
 nets/                   NNUE model
@@ -176,7 +197,7 @@ pyproject.toml          Development tool configuration
 
 Persistent caching of the ordinary search path is implemented in V16 using iterative search kernels. Recursive reference functions remain for tests and are not part of the normal search path. Cache portability across environments, cache invalidation after changes to imported helpers, memory profiling, further search heuristics, NNUE training and larger match experiments remain areas for future work.
 
-See [ROADMAP.md](ROADMAP.md) for the development plan. Automated regression tests are configured in `.github/workflows/ci.yml`; the workflow runs on Windows for pushes and pull requests to `main`. Hosted CI is not used for performance comparisons.
+V17 follow-up work includes auditing legal en passant repetition identity, history-dependent TT scores, active-watchdog CPU cost and cross-platform behavior. V18 prioritizes reproducible paired matches and statistical strength testing. See [ROADMAP.md](ROADMAP.md) for the development plan. Automated regression tests are configured in `.github/workflows/ci.yml`; the workflow runs on Windows for pushes and pull requests to `main`. Hosted CI is not used for performance comparisons.
 
 ## License
 

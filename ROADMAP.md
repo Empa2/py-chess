@@ -41,35 +41,51 @@ The match is inconclusive. The fixed-depth measurements show fewer nodes and mod
 
 The iterative architecture has resolved the observed cache issue on the tested environment. Further work may investigate minimal recursive LLVM reproductions, cache portability and invalidation, startup in other environments and search-stack memory profiling. These are not required to repeat the completed V16 architecture experiment. No strength gain has been established.
 
-## V17 — Search lifecycle, game history and UCI robustness
+## V17.0.0 — Search lifecycle, game history and UCI robustness
 
-Implement in isolated increments, based on v16.0.0. The reported gaps must be confirmed against the current code before implementation. V17a and V17b are development milestones, intended for one V17.0.0 release.
+Merged into `main` and tagged `v17.0.0` at `17fb5dc`. All planned implementation milestones are complete; outstanding validation and follow-up audits are listed separately.
 
 ### V17a — Game history and persistent search resources
 
-- [ ] V17a.1: Forward Zobrist game history from UCI position handling to search; verify root inclusion, repetition, castling and en passant semantics. Support startpos and FEN with moves; do not invent history preceding a supplied FEN.
-- [ ] V17a.2: Retain NNUE weights across searches; handle NNUEFile changes safely.
-- [ ] V17a.3: Introduce persistent TT owned by UCIEngine/SearchContext; clear on ucinewgame, model changes and resize as appropriate. Audit mate-score normalization and history-dependent draw scores.
-- [ ] V17a.4: Reuse search buffers while resetting per-search state; investigate history aging separately and reset killers initially.
-- [ ] V17a.5: Add lifecycle and game-history integration tests, including reset and option-change behavior. Add tests alongside each implementation step.
+- [x] V17a.1: Forward Zobrist game history from UCI position handling; support startpos and FEN with moves without inventing preceding history.
+- [x] V17a.2: Retain NNUE weights across searches and handle network changes.
+- [x] V17a.3: Retain TT allocation and hash moves across searches with conservative depth reset; clear on new game and relevant option changes.
+- [x] V17a.4: Reuse search buffers and reset per-search state.
+- [x] V17a.5: Add lifecycle and resource-reuse integration tests.
 
 ### V17b — Time management and UCI robustness
 
-- [ ] V17b.1: Implement go nodes N; define node accounting and measure stop overshoot.
-- [ ] V17b.2: Introduce soft iteration-boundary and hard in-search deadlines; keep a legal fallback and last completed result. Respect explicit movetime and remaining-clock safety margins.
-- [ ] V17b.3: Evaluate adaptive time allocation using increment, estimated iteration cost and best-move/score stability. Treat proposed 40–50% soft and 2–3x hard factors as tuning hypotheses, not fixed requirements.
-- [ ] V17b.4: Emit a legal principal variation in UCI info; validate replay and avoid stale TT-bound chains.
-- [ ] V17b.5: Add subprocess UCI tests for position with moves, movetime, nodes, stop, isready, ucinewgame and quit; separate JIT startup timeout from search deadline.
-- [ ] Verify correctness, latency, allocation overhead and playing strength; release V17.0.0.
+- [x] V17b.1: Implement node limits; final benchmark showed zero overshoot in 15 runs.
+- [x] V17b.2: Introduce soft and hard time limits, legal fallback and last completed iteration handling.
+- [x] V17b.3: Add adaptive allocation with move/score stability, iteration-cost prediction and an A/B switch.
+- [x] V17b.4: Emit validated TT-based PV lines; start-position test produced full-length lines through depth 12.
+- [x] V17b.5: Add subprocess UCI tests and stop-latency diagnostics.
+- [x] V17b.6: Replace legacy timer with cancellable absolute-deadline watchdog; maximum observed overshoot 0.503 ms in 300 short-budget stress runs.
+- [x] Merge and tag V17.0.0.
 
-Pure refactors should preserve deterministic search with equivalent initial state. Correct game-history handling and persistent TT may intentionally change results and node counts. Check correctness and performance separately.
+### Remaining validation and follow-up
+
+- [ ] Record final full Windows pytest output and confirm remote release tag independently.
+- [ ] Verify watchdog cleanup and behavior across Linux/macOS and under load; measure active-watchdog CPU cost in timed searches.
+- [ ] Audit legal en passant repetition identity, root draw-claim semantics, TT mate normalization and history-dependent draw scores.
+- [ ] Compare adaptive time on/off through paired matches in V18; tune only after strength evidence.
+
+Aggregate fixed-depth node counts match V16; equivalent per-position search and playing strength require separate verification. Persistent TT and game history may intentionally change search behavior.
 
 ## V18 — Match testing, SPRT and tuning infrastructure
 
-- [ ] Automate paired openings with reversed colors, fixed-node and fixed-time matches.
-- [ ] Record Git revision, network hash, configuration, hardware, seeds, crashes, illegal moves and time losses.
-- [ ] Implement or adopt paired-game statistics and SPRT with predefined Elo hypotheses, error rates and stopping rules.
-- [ ] Report uncertainty and preserve reproducible results; use 100-game matches for screening only.
+Next development milestone. Prefer established external match tooling where it meets requirements; avoid building a second chess rules engine merely to run matches.
+
+- [ ] V18.1: Audit existing Cute Chess workflow and implement a reproducible match runner with UCI handshake, warm-up, timeout and failure handling.
+- [ ] V18.2: Add paired openings, reversed colors, fixed seeds and opening-set validation.
+- [ ] V18.3: Support fixed-node and fixed-time matches; distinguish explicit movetime from clock/increment games; verify node budgets and time fairness.
+- [ ] V18.4: Add controlled parallelism, separate engine processes, resource limits and reproducible game scheduling.
+- [ ] V18.5: Report W/D/L, score, Elo estimates and uncertainty with paired-game-aware statistics; handle crashes, illegal moves and time losses explicitly.
+- [ ] V18.6: Implement or adopt pentanomial statistics and SPRT with predefined hypotheses, error rates and stopping rules; validate against reference results.
+- [ ] V18.7: Persist game/pair results, PGNs, configuration, Git revisions, NNUE hashes, opening hashes, seeds, hardware and dependency versions; support reproducible reports.
+- [ ] Validate the infrastructure with identical-engine controls and a small screening match before longer experiments. Prioritize AdaptiveTime on/off and watchdog cost measurements.
+
+Use 100-game matches for screening only. Do not infer Elo gains from fixed-depth throughput, saved time or identical moves in a small benchmark.
 
 ## V19 — NNUE data, training and evaluation calibration
 
