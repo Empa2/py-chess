@@ -148,6 +148,7 @@ class UCIEngine:
         self.lock = threading.Lock()
         self.search_id = 0
         self.warmed_up = False
+        self.adaptive_time = True
 
     def _get_nnue_weights(self):
         """Load lazily on the command thread, then retain the model."""
@@ -182,7 +183,10 @@ class UCIEngine:
         fen = self.fen
         position_history = self.position_history  # Immutable snapshot for worker.
         depth, budget, node_limit = parse_go_budget(command, fen)
-        manager = TimeManager(budget, started_at=started_at) if budget.hard is not None else None
+        # Explicit limits retain the V17b.2 policy, including mixed commands.
+        tokens, params = _go_params(command)
+        adaptive = self.adaptive_time and not any(k in params for k in ('depth', 'nodes', 'movetime')) and 'infinite' not in tokens
+        manager = TimeManager(budget, started_at=started_at, adaptive=adaptive) if budget.hard is not None else None
         try:
             nnue_weights = self._get_nnue_weights()
             transposition_table = self._get_transposition_table()
@@ -263,6 +267,7 @@ class UCIEngine:
             send("option name Hash type spin default 32 min 1 max 1024")
             send("option name Clear Hash type button")
             send("option name NNUEFile type string default nets/nnue_128_v1.bin")
+            send("option name AdaptiveTime type check default true")
             send("uciok")
         elif op == "isready":
             # isready must not start a second search while go is running.
@@ -290,6 +295,11 @@ class UCIEngine:
                     # Allocate lazily on the next go, not while a worker owns it.
                     self.transposition_table = None
                     self.hash_mb = size
+            elif name_part == "AdaptiveTime":
+                if value.lower() not in ('true', 'false'):
+                    raise ValueError('AdaptiveTime must be true or false')
+                # Applies to the next go; an active manager owns its policy.
+                self.adaptive_time = value.lower() == 'true'
             elif name_part == "Clear Hash":
                 self.stop(join=True)
                 self._clear_transposition_table()

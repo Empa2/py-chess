@@ -1947,6 +1947,8 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
                 break
         if stop_flag[0] or (node_limit is not None and stats[NODES] + stats[QNODES] >= node_limit):
             break
+        iteration_started = (time_manager.elapsed()
+                             if time_manager is not None and time_manager.adaptive else None)
         new_generation(tt)
         # A full window at depth 1, then a narrow window around the last
         # completed score. Never center a window on a mate score.
@@ -2017,6 +2019,8 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             )
         if on_depth is not None:
             on_depth(result.copy())
+        if iteration_started is not None:
+            time_manager.record_iteration(int(mv), int(score), time_manager.elapsed() - iteration_started)
         if mv == 0 or abs(score) >= MATE_SCORE - MAX_PLY:
             break
     if node_limit is not None or time_manager is not None:
