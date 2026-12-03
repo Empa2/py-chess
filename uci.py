@@ -18,6 +18,7 @@ from engine.movegen import generate_moves
 from engine.nnue import load_nnue
 from engine.search import MAX_PLY, MATE_SCORE, move_to_uci, search
 from engine.zobrist import compute_hash
+from engine.tt import create_tt, clear_tt
 
 
 ENGINE_NAME = "PyChess NNUE v16.0.0"
@@ -127,6 +128,7 @@ class UCIEngine:
         )
         self.nnue_weights = None
         self.hash_mb = 32
+        self.transposition_table = None
         self.stop_flag = None
         self.thread = None
         self.timer = None
@@ -139,6 +141,16 @@ class UCIEngine:
         if self.nnue_weights is None:
             self.nnue_weights = load_nnue(self.net)
         return self.nnue_weights
+
+    def _get_transposition_table(self):
+        """Allocate lazily; only the command thread may replace the table."""
+        if self.transposition_table is None:
+            self.transposition_table = create_tt(self.hash_mb)
+        return self.transposition_table
+
+    def _clear_transposition_table(self):
+        if self.transposition_table is not None:
+            clear_tt(self.transposition_table)
 
     def stop(self, join=False):
         if self.stop_flag is not None:
@@ -158,8 +170,9 @@ class UCIEngine:
         depth, limit = parse_go(command, fen)
         try:
             nnue_weights = self._get_nnue_weights()
+            transposition_table = self._get_transposition_table()
         except Exception as exc:
-            print(f"UCI NNUE load error: {exc}", file=sys.stderr, flush=True)
+            print(f"UCI search setup error: {exc}", file=sys.stderr, flush=True)
             send(f"bestmove {first_legal_move(fen)}")
             return
         flag = np.zeros(1, dtype=np.int32)
@@ -185,7 +198,7 @@ class UCIEngine:
 
             try:
                 search(fen=fen, nnue_weights=nnue_weights, max_depth=depth,
-                       tt_mb=self.hash_mb, verbose=False,
+                       transposition_table=transposition_table, verbose=False,
                        stop_flag=flag, on_depth=report,
                        position_history=position_history)
                 if best is None:
@@ -215,6 +228,7 @@ class UCIEngine:
             send(f"id name {ENGINE_NAME}")
             send(f"id author {AUTHOR}")
             send("option name Hash type spin default 32 min 1 max 1024")
+            send("option name Clear Hash type button")
             send("option name NNUEFile type string default nets/nnue_128_v1.bin")
             send("uciok")
         elif op == "isready":
@@ -237,7 +251,15 @@ class UCIEngine:
                 return True
             name_part, _, value = raw[5:].partition(" value ")
             if name_part == "Hash":
-                self.hash_mb = max(1, min(1024, int(value)))
+                size = max(1, min(1024, int(value)))
+                if size != self.hash_mb:
+                    self.stop(join=True)
+                    # Allocate lazily on the next go, not while a worker owns it.
+                    self.transposition_table = None
+                    self.hash_mb = size
+            elif name_part == "Clear Hash":
+                self.stop(join=True)
+                self._clear_transposition_table()
             elif name_part == "NNUEFile" and value:
                 path = Path(value)
                 path = path if path.is_absolute() else Path.cwd() / path
@@ -248,8 +270,10 @@ class UCIEngine:
                 self.net = str(path)
                 self.nnue_weights = weights
                 self.warmed_up = False
+                self._clear_transposition_table()
         elif op == "ucinewgame":
             self.stop(join=True)
+            self._clear_transposition_table()
             self.fen, self.position_history = parse_position("position startpos")
         elif op == "position":
             self.stop(join=True)

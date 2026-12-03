@@ -47,6 +47,7 @@ from .search_stats import (
 from .tt import (
     create_tt,
     new_generation,
+    prepare_tt_for_search,
     probe_tt,
     store_tt,
     TT_EXACT,
@@ -1774,12 +1775,16 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            check_material=True, check_repetition=True, check_stalemate=True,
            use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True, see_margin=SEE_PRUNING_MARGIN,
            use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, use_futility=True, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH,
-           *, nnue_weights=None):
+           *, nnue_weights=None, transposition_table=None):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate.
 
     nnue_weights may be a preloaded tuple from load_nnue(); it is borrowed
     read-only by convention. Supply either net_path or nnue_weights, not both.
-    All position-dependent accumulators and the TT remain per-search.
+    All position-dependent accumulators remain per-search. If a caller-owned
+    transposition_table is supplied, its capacity overrides tt_mb. Prior-search
+    hash moves survive, but prior-search bounds cannot cut off positive-depth
+    nodes. The caller must exclusively own the table during search and clear
+    it when changing models or starting a new game.
     """
     checks = ((CHECK_MATERIAL if check_material else 0)
               | (CHECK_REPETITION if check_repetition else 0)
@@ -1846,7 +1851,11 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     refresh_accumulators(pieces, ft, bias, acc[0])
 
     # Keep TT across all depths in iterative deepening.
-    tt = create_tt(tt_mb)
+    if transposition_table is None:
+        tt = create_tt(tt_mb)
+    else:
+        tt = transposition_table
+        prepare_tt_for_search(tt)
     stats = create_stats()
     killers = np.zeros((MAX_PLY, 2), dtype=np.uint16)
     history = np.zeros((2, 64, 64), dtype=np.int32)

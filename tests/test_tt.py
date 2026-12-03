@@ -155,3 +155,32 @@ def test_depth_out_of_range_rejected():
     tt = table()
     with pytest.raises(ValueError):
         store(tt, 1, 32768, 5)
+
+
+def test_prepare_retains_moves_not_positive_depth_bounds():
+    tt = table()
+    for key, flag in enumerate((T.TT_EXACT, T.TT_LOWER, T.TT_UPPER)):
+        store(tt, key, 9, 300 if flag != T.TT_UPPER else -300, flag, 123, ply=4)
+    T.prepare_tt_for_search(tt)
+    for key in range(3):
+        found, cutoff, _, move, depth, _ = probe(tt, key, depth=1, ply=2)
+        assert found and not cutoff and move == 123 and depth == 0
+    assert not probe(tt, 3)[0]
+    T.new_generation(tt)
+    store(tt, 0, 2, 45, move=456)
+    assert probe(tt, 0, 2) == (True, True, 45, 456, 2, T.TT_EXACT)
+    # Within one go, old iteration bounds still work.
+    T.new_generation(tt)
+    assert probe(tt, 0, 2)[1]
+    T.prepare_tt_for_search(tt)
+    assert not probe(tt, 0, 1)[1]
+
+
+def test_prepare_generation_wrap():
+    tt = table()
+    tt[T.GENERATION][0] = 255
+    store(tt, 42, 8, T.MATE_SCORE - 8, move=12)
+    T.prepare_tt_for_search(tt)
+    T.new_generation(tt)
+    assert int(tt[T.GENERATION][0]) == 0
+    assert probe(tt, 42, 1)[:2] == (True, False)
