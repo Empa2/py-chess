@@ -93,8 +93,7 @@ def parse_position(command: str) -> tuple[str, tuple[int, ...]]:
     return apply_uci_moves(fen, rest[1:])
 
 
-def parse_go(command: str, fen: str):
-    """Return depth limit and soft wall-clock budget in seconds."""
+def _go_params(command: str):
     tokens = command.split()[1:]
     params = {}
     for i, token in enumerate(tokens[:-1]):
@@ -102,7 +101,17 @@ def parse_go(command: str, fen: str):
             try:
                 params[token] = int(tokens[i + 1])
             except ValueError:
+                if token == "nodes":
+                    raise ValueError("go nodes requires a positive integer")
                 continue
+    if "nodes" in tokens and ("nodes" not in params or not 1 <= params["nodes"] <= 2**63 - 1):
+        raise ValueError("go nodes requires an integer in [1, 2**63 - 1]")
+    return tokens, params
+
+
+def parse_go(command: str, fen: str):
+    """Return depth and wall-clock budget; retain the existing two-value API."""
+    tokens, params = _go_params(command)
     depth = max(1, min(params.get("depth", MAX_PLY - 3), MAX_PLY - 3))
     if "movetime" in params:
         return depth, max(.001, params["movetime"] / 1000)
@@ -112,7 +121,7 @@ def parse_go(command: str, fen: str):
     remaining = params.get("wtime" if side == WHITE else "btime")
     increment = params.get("winc" if side == WHITE else "binc", 0)
     if remaining is None:
-        return (depth if "depth" in params else 6), None
+        return (depth if "depth" in params or "nodes" in params else 6), None
     moves_to_go = max(1, params.get("movestogo", 30))
     # Conservative initial time management. Must leave reserve for the rest of the game.
     allowance = remaining / moves_to_go + increment * 0.7
@@ -169,6 +178,7 @@ class UCIEngine:
         fen = self.fen
         position_history = self.position_history  # Immutable snapshot for worker.
         depth, limit = parse_go(command, fen)
+        node_limit = _go_params(command)[1].get("nodes")
         try:
             nnue_weights = self._get_nnue_weights()
             transposition_table = self._get_transposition_table()
@@ -184,10 +194,12 @@ class UCIEngine:
 
         def run():
             best = None
+            reported_nodes = None
             def report(result):
-                nonlocal best
+                nonlocal best, reported_nodes
                 best = result["bestmove"]
                 st = result["stats"]
+                reported_nodes = st.total_nodes
                 score = int(result["score"])
                 # TT mate scores have the usual mate distance convention.
                 if abs(score) >= MATE_SCORE - MAX_PLY:
@@ -201,11 +213,16 @@ class UCIEngine:
                      f"nps {st.nps}")
 
             try:
-                search(fen=fen, nnue_weights=nnue_weights, max_depth=depth,
+                result = search(fen=fen, nnue_weights=nnue_weights, max_depth=depth,
                        transposition_table=transposition_table, search_context=search_context,
                        verbose=False,
                        stop_flag=flag, on_depth=report,
-                       position_history=position_history)
+                       position_history=position_history, node_limit=node_limit)
+                if node_limit is not None and result is not None:
+                    st = result["stats"]
+                    if st.total_nodes != reported_nodes:
+                        send(f"info nodes {st.total_nodes} time {int(st.elapsed * 1000)} nps {st.nps}")
+                    best = result["bestmove"]
                 if best is None:
                     best = first_legal_move(fen)
                 send(f"bestmove {best}")
