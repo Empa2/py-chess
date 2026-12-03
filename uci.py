@@ -16,7 +16,7 @@ from engine.constants import WHITE
 from engine.make_move import make_move, unmake_move
 from engine.movegen import generate_moves
 from engine.nnue import load_nnue
-from engine.search import MAX_PLY, MATE_SCORE, move_to_uci, search
+from engine.search import MAX_PLY, MATE_SCORE, SearchContext, move_to_uci, search
 from engine.zobrist import compute_hash
 from engine.tt import create_tt, clear_tt
 
@@ -129,6 +129,7 @@ class UCIEngine:
         self.nnue_weights = None
         self.hash_mb = 32
         self.transposition_table = None
+        self.search_context = None
         self.stop_flag = None
         self.thread = None
         self.timer = None
@@ -171,6 +172,9 @@ class UCIEngine:
         try:
             nnue_weights = self._get_nnue_weights()
             transposition_table = self._get_transposition_table()
+            if self.search_context is None:
+                self.search_context = SearchContext()
+            search_context = self.search_context
         except Exception as exc:
             print(f"UCI search setup error: {exc}", file=sys.stderr, flush=True)
             send(f"bestmove {first_legal_move(fen)}")
@@ -198,7 +202,8 @@ class UCIEngine:
 
             try:
                 search(fen=fen, nnue_weights=nnue_weights, max_depth=depth,
-                       transposition_table=transposition_table, verbose=False,
+                       transposition_table=transposition_table, search_context=search_context,
+                       verbose=False,
                        stop_flag=flag, on_depth=report,
                        position_history=position_history)
                 if best is None:

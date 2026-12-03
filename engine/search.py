@@ -1770,17 +1770,50 @@ def move_to_uci(move):
 # -----------------------------------------------------------------------------
 # Public interface: iterative deepening and reporting
 # -----------------------------------------------------------------------------
+class SearchContext:
+    """Reusable, exclusively owned search workspace (not a TT or model).
+
+    Use one context per worker. No concurrent or reentrant searches with
+    the same context. Scratch arrays have the same write-before-read contract
+    as the original np.empty allocations. Position state and stop flags are
+    deliberately not retained.
+    """
+
+    def __init__(self):
+        self.moves = np.empty((MAX_PLY, MAX_MOVES), dtype=np.uint16)
+        self.undo = np.empty((MAX_PLY, 7), dtype=np.int32)
+        self.undo_hash = np.empty(MAX_PLY, dtype=np.uint64)
+        self.acc = np.empty((MAX_PLY + 1, 2, HIDDEN), dtype=np.int32)
+        self.stats = create_stats()
+        self.killers = np.zeros((MAX_PLY, 2), dtype=np.uint16)
+        self.history = np.zeros((2, 64, 64), dtype=np.int32)
+        self.quiet_tried = np.zeros((MAX_PLY, MAX_MOVES), dtype=np.uint16)
+        self.see_cache = np.empty((MAX_PLY, MAX_MOVES), dtype=np.int32)
+        self.qstack = np.empty((MAX_PLY, Q_FRAME_SIZE), dtype=np.int32)
+        self.nstack = np.empty((N_MAX_FRAMES, N_FRAME_SIZE), dtype=np.int32)
+        self.nkeys = np.empty(N_MAX_FRAMES, dtype=np.uint64)
+
+    def reset(self):
+        """Restore exactly the zero-initialized buffers of a fresh search."""
+        self.stats.fill(0)
+        self.killers.fill(0)
+        self.history.fill(0)
+        self.quiet_tried.fill(0)
+
+
 def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            stop_flag=None, on_depth=None, position_history=None,
            check_material=True, check_repetition=True, check_stalemate=True,
            use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True, see_margin=SEE_PRUNING_MARGIN,
            use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, use_futility=True, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH,
-           *, nnue_weights=None, transposition_table=None):
+           *, nnue_weights=None, transposition_table=None, search_context=None):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate.
 
     nnue_weights may be a preloaded tuple from load_nnue(); it is borrowed
     read-only by convention. Supply either net_path or nnue_weights, not both.
-    All position-dependent accumulators remain per-search. If a caller-owned
+    A supplied SearchContext reuses storage, not position-dependent values.
+    The caller must exclusively own it until search returns, including callbacks.
+    If a caller-owned
     transposition_table is supplied, its capacity overrides tt_mb. Prior-search
     hash moves survive, but prior-search bounds cannot cut off positive-depth
     nodes. The caller must exclusively own the table during search and clear
@@ -1825,10 +1858,11 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         ft, bias, out, out_bias = load_nnue(net_path)
     pieces, occupancy, state = load_fen(fen)
 
-    # Preallocate all per-ply storage once (Numba-friendly).
-    moves = np.empty((MAX_PLY, MAX_MOVES), dtype=np.uint16)
-    undo = np.empty((MAX_PLY, 7), dtype=np.int32)
-    undo_hash = np.empty(MAX_PLY, dtype=np.uint64)
+    # Reuse workspace only; each search still owns fresh board and hash history.
+    context = SearchContext() if search_context is None else search_context
+    if search_context is not None:
+        context.reset()
+    moves, undo, undo_hash = context.moves, context.undo, context.undo_hash
     key = np.array(
         [compute_hash(pieces, state[0], state[1], state[2])],
         dtype=np.uint64,
@@ -1847,7 +1881,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     hashes = np.zeros(offset + MAX_PLY + 1, dtype=np.uint64)
     hashes[:offset] = prior
     hashes[offset] = key[0]
-    acc = np.empty((MAX_PLY + 1, 2, HIDDEN), dtype=np.int32)
+    acc = context.acc
     refresh_accumulators(pieces, ft, bias, acc[0])
 
     # Keep TT across all depths in iterative deepening.
@@ -1856,14 +1890,9 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     else:
         tt = transposition_table
         prepare_tt_for_search(tt)
-    stats = create_stats()
-    killers = np.zeros((MAX_PLY, 2), dtype=np.uint16)
-    history = np.zeros((2, 64, 64), dtype=np.int32)
-    quiet_tried = np.zeros((MAX_PLY, MAX_MOVES), dtype=np.uint16)
-    see_cache = np.empty((MAX_PLY, MAX_MOVES), dtype=np.int32)
-    qstack = np.empty((MAX_PLY, Q_FRAME_SIZE), dtype=np.int32)
-    nstack = np.empty((N_MAX_FRAMES, N_FRAME_SIZE), dtype=np.int32)
-    nkeys = np.empty(N_MAX_FRAMES, dtype=np.uint64)
+    stats, killers, history = context.stats, context.killers, context.history
+    quiet_tried, see_cache = context.quiet_tried, context.see_cache
+    qstack, nstack, nkeys = context.qstack, context.nstack, context.nkeys
     result = {
         "bestmove": "0000",
         "move": 0,
