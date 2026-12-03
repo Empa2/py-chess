@@ -65,6 +65,14 @@ def main():
             if results['fresh'][i] != results['reused'][i]:
                 raise RuntimeError('Empty-table parity failure at first root of sequence')
         same = sum(a[:2] == b[:2] for a, b in zip(results['fresh'], results['reused']))
+        for i, (fresh, reused) in enumerate(zip(results['fresh'], results['reused'])):
+            if fresh[:2] != reused[:2]:
+                line, root = divmod(i, len(positions[0]))
+                fen, _ = positions[line][root]
+                print(f'  Difference: line {line+1}, ply {root*2}; FEN: {fen}')
+                print(f'    fresh: {dict(zip(FIELDS, fresh))}')
+                print(f'    reused: {dict(zip(FIELDS, reused))}')
+                print(f'    score delta (reused - fresh): {reused[1]-fresh[1]:+d} raw score units')
         print(f'Repeat {rep+1}: same bestmove and score {same}/{len(results["fresh"])}; '
               f'fresh nodes {totals["fresh"][-1][1]:,}, reused nodes {totals["reused"][-1][1]:,}')
     print(f'Depth {args.depth}, {args.repeats} repeats, requested TT {args.tt_mb} MiB; '

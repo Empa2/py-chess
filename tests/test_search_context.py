@@ -91,9 +91,7 @@ def test_real_workspace_parity():
         for field in ('move','bestmove','score','nodes','qnodes','depth'):
             assert a[field] == b[field]
         sa, sb = asdict(a['stats']), asdict(b['stats'])
-
         for field in ('elapsed', 'nps'):
             sa.pop(field)
             sb.pop(field)
-
         assert sa == sb
