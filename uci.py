@@ -15,6 +15,7 @@ from engine.board import START_FEN, SIDE, CASTLING, EN_PASSANT, board_to_fen, lo
 from engine.constants import WHITE
 from engine.make_move import make_move, unmake_move
 from engine.movegen import generate_moves
+from engine.nnue import load_nnue
 from engine.search import MAX_PLY, MATE_SCORE, move_to_uci, search
 from engine.zobrist import compute_hash
 
@@ -122,10 +123,9 @@ class UCIEngine:
     def __init__(self):
         self.fen, self.position_history = parse_position("position startpos")
         self.net = str(
-    Path(__file__).resolve().parent
-    / "nets"
-    / "nnue_128_v1.bin"
-)
+            Path(__file__).resolve().parent / "nets" / "nnue_128_v1.bin"
+        )
+        self.nnue_weights = None
         self.hash_mb = 32
         self.stop_flag = None
         self.thread = None
@@ -133,6 +133,12 @@ class UCIEngine:
         self.lock = threading.Lock()
         self.search_id = 0
         self.warmed_up = False
+
+    def _get_nnue_weights(self):
+        """Load lazily on the command thread, then retain the model."""
+        if self.nnue_weights is None:
+            self.nnue_weights = load_nnue(self.net)
+        return self.nnue_weights
 
     def stop(self, join=False):
         if self.stop_flag is not None:
@@ -150,6 +156,12 @@ class UCIEngine:
         fen = self.fen
         position_history = self.position_history  # Immutable snapshot for worker.
         depth, limit = parse_go(command, fen)
+        try:
+            nnue_weights = self._get_nnue_weights()
+        except Exception as exc:
+            print(f"UCI NNUE load error: {exc}", file=sys.stderr, flush=True)
+            send(f"bestmove {first_legal_move(fen)}")
+            return
         flag = np.zeros(1, dtype=np.int32)
         self.stop_flag = flag
 
@@ -172,7 +184,7 @@ class UCIEngine:
                      f"nps {st.nps}")
 
             try:
-                search(fen=fen, net_path=self.net, max_depth=depth,
+                search(fen=fen, nnue_weights=nnue_weights, max_depth=depth,
                        tt_mb=self.hash_mb, verbose=False,
                        stop_flag=flag, on_depth=report,
                        position_history=position_history)
@@ -206,10 +218,11 @@ class UCIEngine:
             send("option name NNUEFile type string default nets/nnue_128_v1.bin")
             send("uciok")
         elif op == "isready":
-            if not self.warmed_up:
+            # isready must not start a second search while go is running.
+            if not self.warmed_up and not (self.thread is not None and self.thread.is_alive()):
                 search(
                     fen=START_FEN,
-                    net_path=self.net,
+                    nnue_weights=self._get_nnue_weights(),
                     max_depth=1,
                     tt_mb=1,
                     verbose=False
@@ -227,7 +240,13 @@ class UCIEngine:
                 self.hash_mb = max(1, min(1024, int(value)))
             elif name_part == "NNUEFile" and value:
                 path = Path(value)
-                self.net = str(path if path.is_absolute() else Path.cwd() / path)
+                path = path if path.is_absolute() else Path.cwd() / path
+                # Validate before replacing the current model. A failed load
+                # leaves the previous model, path and warmup state intact.
+                self.stop(join=True)
+                weights = load_nnue(path)
+                self.net = str(path)
+                self.nnue_weights = weights
                 self.warmed_up = False
         elif op == "ucinewgame":
             self.stop(join=True)

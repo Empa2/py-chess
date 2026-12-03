@@ -1773,8 +1773,14 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
            stop_flag=None, on_depth=None, position_history=None,
            check_material=True, check_repetition=True, check_stalemate=True,
            use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True, see_margin=SEE_PRUNING_MARGIN,
-           use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, use_futility=True, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH):
-    """Fixed-depth iterative deepening. Score is STM centipawns, unless mate."""
+           use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, use_futility=True, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH,
+           *, nnue_weights=None):
+    """Fixed-depth iterative deepening. Score is STM centipawns, unless mate.
+
+    nnue_weights may be a preloaded tuple from load_nnue(); it is borrowed
+    read-only by convention. Supply either net_path or nnue_weights, not both.
+    All position-dependent accumulators and the TT remain per-search.
+    """
     checks = ((CHECK_MATERIAL if check_material else 0)
               | (CHECK_REPETITION if check_repetition else 0)
               | (CHECK_STALEMATE if check_stalemate else 0)
@@ -1804,10 +1810,14 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
     # Validate parameters before loading the model and allocating stacks.
     if max_depth < 1 or max_depth >= MAX_PLY - 2:
         raise ValueError(f"max_depth must be in [1, {MAX_PLY - 3}]")
-    if net_path is None:
-        net_path = Path(__file__).resolve().parents[1] / "nets" / "nnue_128_v1.bin"
-    # Load the network and create the starting position.
-    ft, bias, out, out_bias = load_nnue(net_path)
+    if nnue_weights is not None:
+        if net_path is not None:
+            raise ValueError("Supply either net_path or nnue_weights, not both")
+        ft, bias, out, out_bias = nnue_weights
+    else:
+        if net_path is None:
+            net_path = Path(__file__).resolve().parents[1] / "nets" / "nnue_128_v1.bin"
+        ft, bias, out, out_bias = load_nnue(net_path)
     pieces, occupancy, state = load_fen(fen)
 
     # Preallocate all per-ply storage once (Numba-friendly).
