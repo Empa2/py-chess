@@ -23,7 +23,7 @@ from engine.time_manager import TimeManager, allocate_time
 from engine.deadline_watchdog import DeadlineWatchdog
 
 
-ENGINE_NAME = "PyChess NNUE v16.0.0"
+ENGINE_NAME = "PyChess NNUE v17.0.0"
 AUTHOR = "Empa2"
 MAX_MOVES = 256
 
