@@ -8,9 +8,10 @@ from engine.board import load_fen
 from engine.nnue import HIDDEN, load_nnue, refresh_accumulators
 from engine.search import (
     ALL_CHECKS, CHECK_DELTA, CHECK_SEE, MAX_MOVES, MAX_PLY,
-    Q_FRAME_SIZE, STOP_CHECK_MASK, _draw_info, _quiescence_iterative,
-    _quiescence_recursive,
+    Q_FRAME_SIZE, STOP_CHECK_MASK, _draw_info, _quiescence_iterative
 )
+
+from engine.search_reference import _quiescence_recursive
 from engine.search_stats import QNODES, create_stats
 from engine.zobrist import compute_hash
 from engine.movegen import in_check

@@ -9,8 +9,9 @@ from engine.nnue import HIDDEN, load_nnue, refresh_accumulators
 from engine.search import (
     ALL_CHECKS, CHECK_FP, CHECK_NMP, CHECK_RFP, CHECK_LMR, CHECK_LMR_DYNAMIC,
     MAX_MOVES, MAX_PLY, N_FRAME_SIZE, N_MAX_FRAMES, Q_FRAME_SIZE,
-    STOP_CHECK_MASK, _negamax_iterative, _negamax_recursive,
+    STOP_CHECK_MASK, _negamax_iterative,
 )
+from engine.search_reference import _negamax_recursive
 from engine.search_stats import NODES, NMP_VERIFICATIONS, create_stats
 from engine.tt import create_tt
 from engine.zobrist import compute_hash
