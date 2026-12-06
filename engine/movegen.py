@@ -122,7 +122,7 @@ def _tactical_pawns(pawns, side, enemy, occupied, ep, moves, slots):
                 slot += 1
     return n, slot
 
-@njit(cache=True)
+@njit(cache=True, _nrt=False)
 def generate_tactical_moves(pieces, occupancy, state, moves, slots):
     """Captures, en passant and all promotions, with original list indices.
 
@@ -336,7 +336,7 @@ def in_check(side, pieces, occupied):
         return True  # Invalid position; never consider kingless side safe.
     return is_square_attacked(_lsb(king), 1-side, pieces, occupied)
 
-@njit(cache=True)
+@njit(cache=True, _nrt=False)
 def generate_moves(pieces, occupancy, state, moves):
     """Fill moves with pseudo-legal moves. Returns number of moves."""
     side = state[SIDE]
@@ -403,7 +403,7 @@ def _legal_target(pieces, occupied, enemy_offset, king_sq, fr, to, captured_sq):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, _nrt=False)
 def has_legal_noncastle_move(pieces, occupancy, state):
     """Early-exit legal move existence probe; castling handled by caller.
 
