@@ -36,7 +36,7 @@ def _add(pieces, occ, piece, square):
     occ[piece // 6] |= mask
     occ[C.BOTH] |= mask
 
-@njit(cache=True)
+@njit(cache=True, _nrt=False)
 def make_move(pieces, occupancy, state, move, undo, ply):
     """Apply pseudo-legal move; return True if king safe. Always unmake after probing."""
     side = state[SIDE]
@@ -107,7 +107,7 @@ def _make_move_known(pieces, occupancy, state, move, undo, ply, piece, captured)
     state[SIDE] = enemy_side
     return not in_check(side, pieces, occupancy[C.BOTH])
 
-@njit(cache=True)
+@njit(cache=True, _nrt=False)
 def unmake_move(pieces, occupancy, state, move, undo, ply):
     """Restore exact prior position for corresponding make_move call."""
     side = undo[ply, 1]

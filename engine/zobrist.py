@@ -68,7 +68,7 @@ def xor_side(h):
     return h ^ SIDE_KEY
 
 
-@njit(cache=True)
+@njit(cache=True, _nrt=False)
 def make_move_hashed(pieces, occupancy, state, move, undo, undo_hash, hash_key, ply):
     """Move and incrementally hash it. Caller MUST unmake, even if illegal."""
     side = state[SIDE]
@@ -115,7 +115,7 @@ def make_move_hashed(pieces, occupancy, state, move, undo, undo_hash, hash_key, 
     return legal
 
 
-@njit(cache=True)
+@njit(cache=True, _nrt=False)
 def unmake_move_hashed(pieces, occupancy, state, move, undo, undo_hash, hash_key, ply):
     unmake_move(pieces, occupancy, state, move, undo, ply)
     hash_key[0] = undo_hash[ply]
