@@ -135,7 +135,7 @@ def probe_tt(tt, key, depth, alpha, beta, ply):
     return False, False, 0, 0, -1, -1
 
 
-@njit(cache=True)
+@njit(cache=True, _nrt=False)
 def store_tt(tt, key, depth, score, flag, best_move, ply):
     """Store with same-key depth preference, aging, and depth-based eviction.
 
