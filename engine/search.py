@@ -1793,7 +1793,7 @@ class SearchContext:
         self.moves = np.empty((MAX_PLY, MAX_MOVES), dtype=np.uint16)
         self.undo = np.empty((MAX_PLY, 7), dtype=np.int32)
         self.undo_hash = np.empty(MAX_PLY, dtype=np.uint64)
-        self.acc = np.empty((MAX_PLY + 1, 2, HIDDEN), dtype=np.int32)
+        self.acc = np.empty((MAX_PLY + 1, 2, HIDDEN), dtype=np.int16)
         self.stats = create_stats()
         self.killers = np.zeros((MAX_PLY, 2), dtype=np.uint16)
         self.history = np.zeros((2, 64, 64), dtype=np.int32)
