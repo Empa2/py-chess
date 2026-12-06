@@ -1,50 +1,29 @@
-"""Numba-compatible static exchange evaluation for move ordering.
+"""Allocation-free SEE, preserving the original pseudo-legal LVA policy.
 
-SEE is a material-only approximation: it considers pseudo-legal recaptures,
-with a safeguard against a king recapturing onto an attacked square. Pinned
-non-king pieces are not filtered. It does NOT prune moves or change legality.
+The target occupant is represented by its value, not by a mutable board.
+Original piece bitboards are filtered using local occupancy (target excluded).
+The alternating minimax of cumulative gains is reduced to scalar bounds.
 """
 import numpy as np
 from numba import njit
 from . import move as M
 from .attacks import PAWN_ATTACKS, KNIGHT_ATTACKS, KING_ATTACKS
 from .magic import rook_attacks, bishop_attacks
-from .bitboard import lsb
 from .board import get_piece_at
 
 VALUES = np.array([100, 320, 330, 500, 900, 20000], dtype=np.int32)
 
-
 @njit(inline='always')
-def _attacker(boards, occ, square, side):
-    """Return (piece-index, source-square), least valuable pseudo-attacker."""
-    base = 6 * side
-    mask = PAWN_ATTACKS[1 - side, square] & boards[base]
-    if mask:
-        return base, lsb(mask)
-    mask = KNIGHT_ATTACKS[square] & boards[base + 1]
-    if mask:
-        return base + 1, lsb(mask)
-    diagonals = bishop_attacks(square, occ)
-    mask = diagonals & boards[base + 2]
-    if mask:
-        return base + 2, lsb(mask)
-    straight = rook_attacks(square, occ)
-    mask = straight & boards[base + 3]
-    if mask:
-        return base + 3, lsb(mask)
-    mask = (diagonals | straight) & boards[base + 4]
-    if mask:
-        return base + 4, lsb(mask)
-    mask = KING_ATTACKS[square] & boards[base + 5]
-    if mask:
-        return base + 5, lsb(mask)
-    return -1, -1
+def _lowest_attacker(pieces, attackers, side):
+    base = side * 6
+    for kind in range(6):
+        mask = pieces[base + kind] & attackers
+        if mask:
+            return kind, mask & (np.uint64(0) - mask)
+    return -1, np.uint64(0)
 
-
-@njit(cache=True)
+@njit(cache=True, _nrt=False)
 def see(pieces, state, move):
-    """Return SEE in centipawns, from side-to-move perspective."""
     source = M.move_source(move)
     target = M.move_target(move)
     flag = M.move_flag(move)
@@ -58,62 +37,66 @@ def see(pieces, state, move):
     if victim < 0 and not M.is_promotion(move):
         return 0
 
-    gains = np.empty(32, dtype=np.int32)
-    gains[0] = VALUES[victim % 6] if victim >= 0 else 0
+    score = np.int64(VALUES[victim % 6]) if victim >= 0 else np.int64(0)
     promoted = M.promotion_piece(move)
-    moved_kind = mover % 6
+    current_kind = mover % 6
     if promoted:
-        gains[0] += VALUES[promoted] - VALUES[0]
-        moved_kind = promoted
+        score += VALUES[promoted] - VALUES[0]
+        current_kind = promoted
 
-    boards = pieces.copy()
-    srcmask = np.uint64(1) << source
-    dstmask = np.uint64(1) << target
-    boards[mover] &= ~srcmask
-    if flag == M.EN_PASSANT:
-        ep_square = target - 8 if us == 0 else target + 8
-        boards[victim] &= ~(np.uint64(1) << ep_square)
-    elif victim >= 0:
-        boards[victim] &= ~dstmask
-    current = us * 6 + moved_kind
-    boards[current] |= dstmask
     occ = np.uint64(0)
     for p in range(12):
-        occ |= boards[p]
+        occ |= pieces[p]
+    occ &= ~((np.uint64(1) << source) | (np.uint64(1) << target))
+    if flag == M.EN_PASSANT:
+        ep_square = target - 8 if us == 0 else target + 8
+        occ &= ~(np.uint64(1) << ep_square)
 
+    diagonal = pieces[2] | pieces[4] | pieces[8] | pieces[10]
+    straight = pieces[3] | pieces[4] | pieces[9] | pieces[10]
+    diagonal_ray = bishop_attacks(target, np.uint64(0))
+    straight_ray = rook_attacks(target, np.uint64(0))
+    attackers = ((PAWN_ATTACKS[1, target] & pieces[0]) |
+                 (PAWN_ATTACKS[0, target] & pieces[6]) |
+                 (KNIGHT_ATTACKS[target] & (pieces[1] | pieces[7])) |
+                 (KING_ATTACKS[target] & (pieces[5] | pieces[11])) |
+                 (bishop_attacks(target, occ) & diagonal) |
+                 (rook_attacks(target, occ) & straight)) & occ
+
+    # The original backwards gains reduction equals alternating min/max
+    # of cumulative material scores, starting with the opponent's choice.
+    lower = np.int64(-1000000)
+    upper = score
     side = 1 - us
-    depth = 0
-    while depth < 30:
-        attacker, from_sq = _attacker(boards, occ, target, side)
-        if attacker < 0:
+    for depth in range(30):
+        kind, bit = _lowest_attacker(pieces, attackers, side)
+        if kind < 0:
             break
-        from_mask = np.uint64(1) << from_sq
-        # A king may not recapture on a defended square. Other pinned
-        # attackers are intentionally treated pseudo-legally in this SEE.
-        if attacker % 6 == 5:
-            boards[attacker] &= ~from_mask
-            boards[current] &= ~dstmask
-            if _attacker(boards, occ & ~from_mask, target, 1 - side)[0] >= 0:
-                boards[attacker] |= from_mask
-                boards[current] |= dstmask
+        next_occ = occ & ~bit
+        next_attackers = attackers & next_occ
+        if bit & diagonal_ray:
+            next_attackers |= bishop_attacks(target, next_occ) & diagonal & next_occ
+        if bit & straight_ray:
+            next_attackers |= rook_attacks(target, next_occ) & straight & next_occ
+        if kind == 5:
+            # Preserve the old pseudo-legal king recapture safeguard.
+            other_kind, _ = _lowest_attacker(pieces, next_attackers, 1 - side)
+            if other_kind >= 0:
                 break
-            boards[attacker] |= from_mask
-            boards[current] |= dstmask
-
-        depth += 1
-        gains[depth] = VALUES[current % 6] - gains[depth - 1]
-        boards[current] &= ~dstmask
-        boards[attacker] &= ~from_mask
-        current = attacker
-        # For exchanges on a promotion square, a recapturing pawn promotes.
-        if attacker % 6 == 0 and (target // 8 == (7 if side == 0 else 0)):
-            gains[depth] += VALUES[4] - VALUES[0]
-            current = side * 6 + 4
-        boards[current] |= dstmask
-        occ &= ~from_mask
+        gain = np.int64(VALUES[current_kind])
+        current_kind = kind
+        if kind == 0 and target // 8 == (7 if side == 0 else 0):
+            gain += VALUES[4] - VALUES[0]
+            current_kind = 4
+        if side == us:
+            score += gain
+            upper = max(lower, min(upper, score))
+        else:
+            score -= gain
+            lower = min(upper, max(lower, score))
+        if lower == upper:
+            return lower
+        occ = next_occ
+        attackers = next_attackers
         side = 1 - side
-
-    while depth > 0:
-        gains[depth - 1] = -max(-gains[depth - 1], gains[depth])
-        depth -= 1
-    return gains[0]
+    return max(lower, min(upper, score))
