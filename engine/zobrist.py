@@ -27,7 +27,7 @@ EN_PASSANT_KEYS = np.array([_rng.getrandbits(64) for _ in range(8)], dtype=np.ui
 
 
 from .workspace import HASH_KEY_OFFSET, UNDO_HASH_OFFSET
-from .make_move import _make_move_known_packed, unmake_move_packed
+from .make_move import _make_move_known_packed, unmake_move_packed, _find_captured_packed
 
 @njit(inline="always")
 def _ep_key(pieces, side, ep):
@@ -150,7 +150,7 @@ def make_move_hashed_packed(board, state, move, workspace_i32, workspace_u64, pl
     cap_sq = to
     if flag == M.EN_PASSANT:
         cap_sq = to - 8 if side == C.WHITE else to + 8
-    captured = _find_piece(board, cap_sq, 1 - side)
+    captured = _find_captured_packed(board, cap_sq, 1 - side)
     h = workspace_u64[HASH_KEY_OFFSET]
     workspace_u64[UNDO_HASH_OFFSET + ply] = h
 

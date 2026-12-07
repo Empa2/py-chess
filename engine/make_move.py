@@ -156,6 +156,13 @@ def _add_packed(board, piece, square):
     board[WHITE_OCC + piece // 6] |= mask
     board[BOTH_OCC] |= mask
 
+@njit(inline='always')
+def _find_captured_packed(board, square, enemy_side):
+    """Avoid scanning six piece bitboards when enemy occupancy is empty."""
+    if not (board[WHITE_OCC + enemy_side] & (np.uint64(1) << square)):
+        return -1
+    return _find_piece(board, square, enemy_side)
+
 @njit(cache=True, _nrt=USE_NRT)
 def make_move_packed(board, state, move, workspace_i32, ply):
     """Apply pseudo-legal move; return True if king safe. Always unmake after probing."""
@@ -168,7 +175,7 @@ def make_move_packed(board, state, move, workspace_i32, ply):
     captured_sq = to
     if flag == M.EN_PASSANT:
         captured_sq = to - 8 if side == C.WHITE else to + 8
-    captured = _find_piece(board, captured_sq, enemy_side)
+    captured = _find_captured_packed(board, captured_sq, enemy_side)
     return _make_move_known_packed(board, state, move, workspace_i32, ply, piece, captured)
 
 @njit(inline='always')
