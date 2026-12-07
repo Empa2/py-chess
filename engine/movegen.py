@@ -631,7 +631,7 @@ def _pawns_packed(pawns, side, enemy, occupied, ep, moves, move_base, n):
     return n
 
 
-@njit(cache=True)
+@njit(cache=True, _nrt=USE_NRT)
 def generate_tactical_compact_packed(board, state, moves, move_base):
     """Tactical moves in original generation order, without virtual indices."""
     side = state[SIDE]

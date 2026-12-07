@@ -1123,7 +1123,7 @@ _negamax = _negamax_iterative
 # -----------------------------------------------------------------------------
 # Root search: returns both best move and evaluation
 # -----------------------------------------------------------------------------
-@njit(nogil=True, cache=True)
+@njit(nogil=True, cache=True, _nrt=USE_NRT)
 def _root(board, state, depth, alpha, beta, workspace_u16, workspace_u64, acc, ft, out, out_bias, tt, stats, stop_flag, workspace_i32, offset, checks, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_config=FUTILITY_CONFIG):
     # Search supplies reusable buffers.
     automatic, claimable = _draw_info(board, state, workspace_u64, offset, 0, checks)
