@@ -65,9 +65,9 @@ def test_search_records_only_completed_iterations(monkeypatch):
     now = [0.]
     def root(*args):
         now[0] += .25
-        S.generate_moves(args[0], args[1], args[2], args[6][0])
-        args[16][S.NODES] += 1
-        return args[6][0, 0], 10
+        S.generate_moves(args[0], args[1], args[5], S.MOVES_OFFSET)
+        args[12][S.NODES] += 1
+        return args[5][S.MOVES_OFFSET], 10
     monkeypatch.setattr(S, '_root', root)
     m = TimeManager(TimeBudget(.9, 2.), adaptive=True, clock=lambda: now[0])
     seen = []

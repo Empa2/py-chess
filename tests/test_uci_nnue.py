@@ -92,7 +92,7 @@ def test_preloaded_search_setup(monkeypatch):
     weights = load_nnue(NET)
     seen = []
     def root(*args):
-        seen.append((args[11][0].copy(), args[12], args[13], args[14], args[15]))
+        seen.append((args[7][0].copy(), args[8], args[9], args[10], args[11]))
         return 0, 0
     monkeypatch.setattr(S, '_root', root)
     S.search(net_path=NET, max_depth=1, tt_mb=1, verbose=False)

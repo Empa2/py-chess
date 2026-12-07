@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from numba import njit
 from engine.movegen import generate_moves, generate_tactical_moves
-from engine.search import _next_move
+from engine.search_legacy import _next_move
 from engine.search_reference import _next_tactical
 from engine.move import is_capture, is_promotion
 from engine.board import load_fen

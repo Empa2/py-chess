@@ -6,14 +6,14 @@ import pytest
 
 from engine.board import START_FEN, load_fen
 from engine.nnue import HIDDEN, load_nnue, refresh_accumulators
-from engine.search import (
+from engine.search_legacy import (
     ALL_CHECKS, CHECK_FP, CHECK_NMP, CHECK_RFP, CHECK_LMR, CHECK_LMR_DYNAMIC,
     MAX_MOVES, MAX_PLY, N_FRAME_SIZE, N_MAX_FRAMES, Q_FRAME_SIZE,
     STOP_CHECK_MASK, _negamax_iterative,
 )
 from engine.search_reference import _negamax_recursive
 from engine.search_stats import NODES, NMP_VERIFICATIONS, create_stats
-from engine.tt import create_tt
+from engine.tt_reference import create_tt
 from engine.zobrist import compute_hash
 
 NET = Path(__file__).resolve().parents[1] / 'nets' / 'nnue_128_v1.bin'

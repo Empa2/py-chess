@@ -2,13 +2,14 @@
 
 A UCI chess engine written in Python, with Numba JIT compilation, bitboard-based move generation and incremental NNUE evaluation. The project explores chess search algorithms, correctness testing and reproducible performance experiments while keeping the engine implementation in Python.
 
-The current tagged release is V17.0.0 (17fb5dc), which builds on V16’s iterative search and persistent Numba JIT caching with reusable search resources, game-history forwarding, adaptive time management and validated UCI principal variations. See [CHANGELOG.md](CHANGELOG.md) for the version history and experimental results.
+The last confirmed tagged release is V17.0.0 (17fb5dc). The current development candidate on `experiment/v18-performance` is V18.0.0-alpha.1 (integration commit and tag pending), with a consolidated memory architecture, configurable experimental NRT handling and improved fixed-depth throughput. It retains V17’s reusable resources, game history, adaptive time management and validated UCI principal variations. See [CHANGELOG.md](CHANGELOG.md) for the version history and experimental results.
 
 ## Engine architecture
 
 - 64-bit bitboards and magic bitboards for sliding-piece attacks.
 - Pseudolegal move generation, king-safety checks, make/unmake and perft testing.
-- Incremental Zobrist hashing and a transposition table (TT).
+- Incremental Zobrist hashing and a structured transposition table (TT), with 16-byte entries and four entries per aligned 64-byte bucket.
+- Packed piece/occupancy bitboards in search; reusable flat int32, uint16 and uint64 workspaces with direct offset indexing.
 - Quantized Chess768 NNUE with 768 input features and 128 hidden units, using incremental accumulator updates.
 - Numba-compiled search, move generation and evaluation routines.
 - Explicit continuation stacks for negamax and quiescence, with persistent caching of the root and both iterative search kernels. Recursive reference functions remain available for regression tests.
@@ -78,15 +79,27 @@ quit
 
 The first run with an empty Numba cache may take longer due to compilation. Subsequent processes can reuse compatible cached search kernels; a new environment or changed source may require recompilation. For a UCI-compatible GUI, configure the launcher as a UCI engine. The `Hash` and `NNUEFile` options configure TT size and the network path. `AdaptiveTime` toggles adaptive clock allocation (enabled by default). `go nodes N`, `go depth N` and `go movetime N` support explicit search budgets; ordinary clock-based searches use soft and hard limits. UCI info includes a validated PV, which may be shorter than the completed depth. Wait for `readyok` before timed searches to reduce cold-JIT effects.
 
+## NRT configuration (V18 candidate)
+
+The internal Numba runtime (NRT) option is configurable for selected, previously tested helpers via `engine/config.py`. This does not disable NRT globally. The current default is off for these helpers. Set the environment variable before launching Python; use a fresh process for each mode.
+
+```powershell
+$env:CHESS_NRT = "0"  # Experimental NRT off
+py -u uci.py
+# For NRT on, set CHESS_NRT to "1" before launching again.
+```
+
+The benchmark also accepts `--nrt off` or `--nrt on`. The configuration separates cache directories by NRT mode; use a fresh cache base for each source or compiler experiment. Do not edit individual decorators to switch modes. The former CHESS_PACKED_BOARD and workspace/TT experiment switches are no longer needed by the integrated engine.
+
 ## Benchmarking
 
 Run a fixed-depth benchmark from the repository root:
 
 ```powershell
-py -m benchmarks.benchmark_search --positions tests/data/search/positions.epd --depth 7 --repeats 3 --static-lmr --name V17
+py -m benchmarks.benchmark_search --positions tests/data/search/positions.epd --depth 8 --repeats 5 --tt-mb 32 --static-lmr --nrt off --name v18_integrated_nrt_off
 ```
 
-This writes `benchmarks/results/V17_d7.csv`. An explicit `--csv` path overrides the automatically generated name. Use `--help` to see the available search switches. Specify `--static-lmr` to match the normal engine configuration: the benchmark CLI otherwise defaults to dynamic LMR.
+This writes `benchmarks/results/v18_integrated_nrt_off_d8.csv`. An explicit `--csv` path overrides the automatically generated name. Use `--help` to see the available search switches. Specify `--static-lmr` to match the normal engine configuration: the benchmark CLI otherwise defaults to dynamic LMR.
 
 Example: isolate forward futility pruning using the same executable code and position set.
 
@@ -148,6 +161,31 @@ py -m benchmarks.benchmark_stop_latency --timer watchdog --limits 10 50 100 --re
 
 See the changelog for detailed V17 measurements and limitations. No V17 Elo gain has been established.
 
+### V18 integrated architecture validation
+
+The Windows architecture benchmarks used 40 positions, depth 8, five repetitions, static LMR, a requested 32 MiB TT and process affinity CPU 0. All runs listed below reported 12,628,329 total nodes and 6,152,765 quiescence nodes.
+
+| Stage | NRT on NPS | NRT off NPS |
+| --- | ---: | ---: |
+| Architecture baseline | 1,228,379 | 1,547,155 |
+| U64 workspace | 1,427,435 | 1,764,472 |
+| Structured TT | 1,435,402 | 1,766,638 |
+| Integrated candidate | **1,460,944** | **1,802,733** |
+
+The candidate is 16.52% faster with NRT off and 18.93% faster with NRT on than the pinned architecture baseline (separate runs, not ABBA). Search times are 7.005 s and 8.644 s respectively. No Elo gain is established; identical aggregate counts do not prove complete per-position parity.
+
+To reproduce the integrated benchmark with CPU affinity (requires `psutil` installed separately):
+
+```powershell
+$env:NUMBA_OPT = "max"
+$env:NUMBA_LLVM_REFPRUNE_PASS = "1"
+$env:NUMBA_LLVM_REFPRUNE_FLAGS = "all"
+$env:NUMBA_CACHE_DIR = ".numba_cache_integrated"
+py -c "import psutil, runpy; psutil.Process().cpu_affinity([0]); runpy.run_module('benchmarks.benchmark_search', run_name='__main__')" --positions tests/data/search/positions.epd --depth 8 --repeats 5 --tt-mb 32 --static-lmr --nrt off --name v18_integrated_nrt_off
+```
+
+Run once to populate the cache and again to measure; repeat with `--nrt on` and a distinct name. Select an appropriate CPU on other hardware. See the changelog for the complete experiment history.
+
 ## Engine matches
 
 Use Cute Chess CLI with separate engine directories (for example, Git worktrees), the same NNUE network, paired openings from `openings.epd`, and matching time controls. The historical V14 launcher is named `run_engine.bat`; current versions use `start_engine.bat`. Verify that each engine returns `readyok` and a legal best move before starting a match.
@@ -166,22 +204,37 @@ The V16 candidate passed 1,279 tests with one skipped and no failures. Manual UC
 
 V17 adds lifecycle, node/time-limit, adaptive-time, PV, watchdog and subprocess UCI tests. The final full Windows pytest result has not been recorded in this documentation.
 
+V18 candidate: 1,387 passed, one skipped, zero failures in both NRT modes. The skipped external Bullet network test (`tests/test_nnue.py:129`) requires `NNUE_WEIGHTS` pointing to `quantised.bin`. The external-network test has not been run.
+
+```powershell
+$env:CHESS_NRT = "0"
+py -m pytest -q
+$env:CHESS_NRT = "1"
+py -m pytest -q
+```
+
 Tests cover move generation, perft, bitboards, attacks, hashing, NNUE, draw rules, TT, search integration and pruning safeguards. Fixed-depth regressions compare best moves, raw scores, node counts and search statistics. Playing strength requires separate match testing.
 
 ## Project structure
 
 ```text
 engine/                 Core board, evaluation and search modules
-  search.py             Iterative search and recursive test references
+  search.py             Integrated iterative search
+  search_reference.py   Recursive test reference
+  search_legacy.py      Legacy search reference
+  config.py             Selective NRT configuration
+  workspace.py          Flat search workspace layouts
   search_stats.py       Search instrumentation
   movegen.py            Move generation and legality probes
   nnue.py               NNUE loading and evaluation
   nnue_accumulator.py   Incremental accumulator updates
   see.py                Static exchange evaluation
-  tt.py                 Transposition table
+  tt.py                 Structured transposition table
+  tt_reference.py       Original TT test reference
   time_manager.py       Static and adaptive time allocation
   deadline_watchdog.py  Cancellable hard-deadline watchdog
   pv.py                 Validated TT-based principal variation
+  pv_reference.py       PV test reference
 benchmarks/             Search benchmarks, comparison and codegen inspection tools
 tests/                  Regression tests and position data
 nets/                   NNUE model
@@ -197,7 +250,7 @@ pyproject.toml          Development tool configuration
 
 Persistent caching of the ordinary search path is implemented in V16 using iterative search kernels. Recursive reference functions remain for tests and are not part of the normal search path. Cache portability across environments, cache invalidation after changes to imported helpers, memory profiling, further search heuristics, NNUE training and larger match experiments remain areas for future work.
 
-V17 follow-up work includes auditing legal en passant repetition identity, history-dependent TT scores, active-watchdog CPU cost and cross-platform behavior. V18 prioritizes reproducible paired matches and statistical strength testing. See [ROADMAP.md](ROADMAP.md) for the development plan. Automated regression tests are configured in `.github/workflows/ci.yml`; the workflow runs on Windows for pushes and pull requests to `main`. Hosted CI is not used for performance comparisons.
+V17 follow-up work includes auditing legal en passant repetition identity, history-dependent TT scores, active-watchdog CPU cost and cross-platform behavior. V18 now prioritizes isolated throughput optimizations, code generation and profiling, followed by reproducible paired matches and statistical strength testing. See [ROADMAP.md](ROADMAP.md) for the development plan. Automated regression tests are configured in `.github/workflows/ci.yml`; the workflow runs on Windows for pushes and pull requests to `main`. Hosted CI is not used for performance comparisons.
 
 ## License
 

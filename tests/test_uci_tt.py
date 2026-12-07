@@ -97,7 +97,7 @@ def test_search_borrowed_table_and_fresh_default(monkeypatch):
     seed(table)
     seen = []
     def root(*args):
-        tt = args[15]
+        tt = args[11]
         seen.append((tt, probe(tt)))
         seed(tt)
         return 0, 0

@@ -1,6 +1,7 @@
 """Fused incremental updates for Bullet Chess768; no temporary allocations."""
 import numpy as np
 from numba import njit
+from .config import USE_NRT
 from engine.nnue import HIDDEN, feature_indices
 
 
@@ -40,7 +41,7 @@ def update_accumulator(prev, curr, ft, moving_piece, from_sq, to_sq,
                 curr[view,j] = prev[view,j] - ft[f,j] + ft[t,j]
 
 
-@njit(cache=True, _nrt=False)
+@njit(cache=True, _nrt=USE_NRT)
 def _update_accumulator_at_ply(stack, ply, ft, moving_piece, from_sq, to_sq,
                                captured_piece, captured_sq, promotion_piece,
                                rook_from, rook_to):

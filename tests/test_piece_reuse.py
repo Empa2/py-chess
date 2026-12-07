@@ -8,7 +8,7 @@ from engine.move import move_source
 from engine.make_move import make_move, unmake_move
 from engine.zobrist import compute_hash, make_move_hashed, unmake_move_hashed
 from engine.nnue import load_nnue, refresh_accumulators, HIDDEN
-from engine.search import _advance_nnue
+from engine.search_legacy import _advance_nnue
 
 ROOT = Path(__file__).resolve().parents[1]
 FENS = [line.strip().split(';')[0].strip() for line in (ROOT/'tests/data/search/positions.epd').read_text().splitlines() if line.strip() and not line.startswith('#')]

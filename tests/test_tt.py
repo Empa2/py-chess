@@ -19,10 +19,12 @@ def store(tt, key, depth, score, flag=T.TT_EXACT, move=0, ply=0):
 def test_memory_budget_and_capacity():
     tt = T.create_tt(1)
     assert T.tt_size_bytes(tt) <= 1024**2 + 1
-    assert T.tt_capacity(tt) == T.WAYS * tt[T.KEYS].shape[0]
-    assert (tt[T.KEYS].shape[0] & (tt[T.KEYS].shape[0] - 1)) == 0
-    assert tt[T.DEPTHS].dtype == np.int16
-    assert tt[T.KEYS].dtype == np.uint64
+    assert T.tt_capacity(tt) == T.WAYS * tt[T.ENTRIES].shape[0]
+    assert (tt[T.ENTRIES].shape[0] & (tt[T.ENTRIES].shape[0] - 1)) == 0
+    assert tt[T.ENTRIES]["depth"].dtype == np.int16
+    assert tt[T.ENTRIES]["key"].dtype == np.uint64
+    assert tt[T.ENTRIES].dtype.itemsize == 16
+    assert tt[T.ENTRIES].ctypes.data % 64 == 0
 
 
 def test_validation():

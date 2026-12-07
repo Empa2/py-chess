@@ -8,8 +8,7 @@ import numpy as np
 from .board import load_fen, SIDE, CASTLING, EN_PASSANT, HALFMOVE
 from .make_move import make_move
 from .movegen import generate_moves
-from .tt import (KEYS, DEPTHS, MOVES, FLAGS, SCORES, AGES, GENERATION,
-                 TT_EXACT, WAYS, score_from_tt)
+from .tt import TT_EXACT, WAYS, score_from_tt
 from .zobrist import compute_hash
 
 
@@ -25,7 +24,7 @@ def extract_pv(fen, root_move, root_score, depth, tt):
     pieces, occupancy, state = load_fen(fen)
     moves = np.empty(256, dtype=np.uint16)
     undo = np.empty((1, 6), dtype=np.int32)
-    generation = int(tt[GENERATION][0])
+    generation = int(tt[1][0])
     seen = set()
     line = []
     for ply in range(depth):
@@ -37,16 +36,19 @@ def extract_pv(fen, root_move, root_score, depth, tt):
             move = int(root_move)
         else:
             move = 0
-            bucket = key & (tt[KEYS].shape[0] - 1)
+            bucket = key & (tt[0].shape[0] - 1)
             expected = root_score if ply % 2 == 0 else -root_score
             for way in range(WAYS):
-                slot = (bucket, way)
-                if (int(tt[KEYS][slot]) == key
-                    and int(tt[DEPTHS][slot]) >= depth - ply
-                    and int(tt[FLAGS][slot]) == TT_EXACT
-                    and int(tt[AGES][slot]) == generation
-                    and int(score_from_tt(int(tt[SCORES][slot]), ply)) == expected):
-                    move = int(tt[MOVES][slot])
+                entry = tt[0][bucket, way]
+                stored_depth = int(entry['depth'])
+                if stored_depth < 0:
+                    continue
+                if (int(entry['key']) == key
+                    and stored_depth >= depth - ply
+                    and int(entry['flag']) == TT_EXACT
+                    and int(entry['age']) == generation
+                    and int(score_from_tt(int(entry['score']), ply)) == expected):
+                    move = int(entry['move'])
                     break
         if not move:
             break

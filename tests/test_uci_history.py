@@ -5,7 +5,8 @@ import uci
 from engine.board import START_FEN, load_fen, SIDE, CASTLING, EN_PASSANT, HALFMOVE
 from engine.zobrist import compute_hash
 from engine.rules import repetition_count
-from engine.search import search, _draw_info, ALL_CHECKS, CHECK_REPETITION
+from engine.search import search, ALL_CHECKS, CHECK_REPETITION
+from engine.search_legacy import _draw_info
 
 CYCLE = 'g1f3 g8f6 f3g1 f6g8'.split()
 
@@ -114,7 +115,7 @@ def test_search_history_buffer(monkeypatch):
     seen = []
 
     def root(*args):
-        hashes, offset = args[10], args[22]
+        hashes, offset = args[6][search_module.HASHES_OFFSET:], args[15]
         seen.append((tuple(int(x) for x in hashes[:offset + 1]), offset))
         return 0, 0
 

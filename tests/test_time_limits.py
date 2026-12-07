@@ -20,11 +20,11 @@ def test_parse_time_budget():
 
 
 def simulated_root(args):
-    pieces, occupancy, state = args[:3]
-    moves = args[6]
-    S.generate_moves(pieces, occupancy, state, moves[0])
-    args[16][S.NODES] += 1
-    return moves[0, 0], 10
+    board, state = args[:2]
+    moves = args[5]
+    S.generate_moves(board, state, moves, S.MOVES_OFFSET)
+    args[12][S.NODES] += 1
+    return moves[S.MOVES_OFFSET], 10
 
 
 def test_soft_stops_after_completed_iteration(monkeypatch):

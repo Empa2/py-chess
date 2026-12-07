@@ -10,7 +10,7 @@ from engine.move import move_flag, move_source, move_target, KING_CASTLE, QUEEN_
 from engine.bitboard import lsb
 from engine.constants import BOTH
 from engine.board import SIDE
-from engine.search import _has_legal_move
+from engine.search_legacy import _has_legal_move
 
 ROOT = Path(__file__).resolve().parents[1]
 START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'

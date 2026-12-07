@@ -18,22 +18,32 @@ def test_reset_and_storage_identity():
     ctx.reset()
     for name, arr in arrays.items():
         assert getattr(ctx, name) is arr
-        assert np.all(arr == (0 if name in ('stats', 'killers', 'history', 'quiet_tried') else 7))
+        if name == 'stats':
+            assert not arr.any()
+        elif name == 'workspace_u16':
+            assert np.all(arr[:S.KILLERS_OFFSET] == 7) and not arr[S.KILLERS_OFFSET:].any()
+        elif name == 'workspace_i32':
+            assert np.all(arr[:S.HISTORY_OFFSET] == 7) and not arr[S.HISTORY_OFFSET:].any()
+        else:
+            assert np.all(arr == 7)
 
 
 def test_search_setup_and_snapshot(monkeypatch):
     ctx = S.SearchContext()
     calls = []
     def root(*args):
-        for idx, name in [(6,'moves'),(7,'undo'),(8,'undo_hash'),(11,'acc'),
-                          (16,'stats'),(18,'killers'),(19,'history'),(20,'quiet_tried'),
-                          (21,'see_cache'),(28,'qstack'),(29,'nstack'),(30,'nkeys')]:
+        for idx, name in [(5,'workspace_u16'),(6,'workspace_u64'),(7,'acc'),
+                          (12,'stats'),(14,'workspace_i32')]:
             assert args[idx] is getattr(ctx, name)
-        assert args[16][S.NODES] == 0
-        assert not args[18].any() and not args[19].any() and not args[20].any()
-        calls.append((args[11][0].copy(), args[9].copy(), args[10].copy()))
-        args[16][S.NODES] = len(calls)
-        args[18].fill(5); args[19].fill(5); args[20].fill(5)
+        assert args[12][S.NODES] == 0
+        assert not args[5][S.KILLERS_OFFSET:].any()
+        assert not args[14][S.HISTORY_OFFSET:].any()
+        offset = args[15]
+        calls.append((args[7][0].copy(), args[6][S.HASH_KEY_OFFSET],
+                      args[6][S.HASHES_OFFSET:S.HASHES_OFFSET + offset + 1].copy()))
+        args[12][S.NODES] = len(calls)
+        args[5][S.KILLERS_OFFSET:].fill(5)
+        args[14][S.HISTORY_OFFSET:].fill(5)
         return 0, 0
     monkeypatch.setattr(S, '_root', root)
     opts = dict(search_context=ctx, max_depth=1, tt_mb=1, verbose=False)

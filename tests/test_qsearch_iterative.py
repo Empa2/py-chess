@@ -6,7 +6,7 @@ import pytest
 
 from engine.board import load_fen
 from engine.nnue import HIDDEN, load_nnue, refresh_accumulators
-from engine.search import (
+from engine.search_legacy import (
     ALL_CHECKS, CHECK_DELTA, CHECK_SEE, MAX_MOVES, MAX_PLY,
     Q_FRAME_SIZE, STOP_CHECK_MASK, _draw_info, _quiescence_iterative
 )

@@ -102,7 +102,7 @@ def main():
         search_module = importlib.import_module('engine.search')
         if numba.config.DISABLE_JIT:
             raise RuntimeError('NUMBA_DISABLE_JIT must be off')
-        if Path(numba.config.CACHE_DIR).resolve() != Path(cache).resolve():
+        if not Path(numba.config.CACHE_DIR).resolve().is_relative_to(Path(cache).resolve()):
             raise RuntimeError('Numba did not select the isolated cache directory')
         source = Path(search_module.__file__)
         lines = [f'Run: {args.name}', f'Git commit: {git("rev-parse", "HEAD")}',

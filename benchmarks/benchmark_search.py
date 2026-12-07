@@ -19,6 +19,17 @@ from pathlib import Path
 from statistics import median
 import sys
 import re
+import os
+
+# Parse the process-wide JIT option before any engine imports.
+if __name__ == "__main__":
+    _jit_args = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    _jit_args.add_argument("--nrt", choices=("on", "off"))
+    _jit_options, _ = _jit_args.parse_known_args()
+    if _jit_options.nrt is not None:
+        os.environ["CHESS_NRT"] = "1" if _jit_options.nrt == "on" else "0"
+
+from engine.config import NRT_MODE, CACHE_DIR
 
 from engine.board import START_FEN, load_fen
 from engine.search import search, SEE_PRUNING_MARGIN, RFP_MARGIN, RFP_MAX_DEPTH, FUTILITY_MARGIN, FUTILITY_MAX_DEPTH
@@ -453,7 +464,9 @@ def print_summary(rows, name=None):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    ap.add_argument("--nrt", choices=("on", "off"), default=NRT_MODE,
+                    help="Experimental NRT mode; selected before engine import")
 
     ap.add_argument(
         "--positions",
@@ -485,6 +498,9 @@ def main():
     )
 
     args = ap.parse_args()
+    if args.nrt != NRT_MODE:
+        ap.error("NRT mode was already initialized; launch a new process")
+    print(f"NRT mode: {NRT_MODE}; cache: {CACHE_DIR}")
 
     if args.name is not None and not args.name.strip():
         ap.error("--name must not be empty")

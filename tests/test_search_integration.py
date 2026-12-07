@@ -3,7 +3,8 @@ from engine.board import load_fen, board_to_fen
 from engine.movegen import generate_moves
 from engine.zobrist import compute_hash,make_move_hashed,unmake_move_hashed
 from engine.nnue import load_nnue,refresh_accumulators,HIDDEN
-from engine.search import _advance_nnue,move_to_uci,search
+from engine.search_legacy import _advance_nnue
+from engine.search import move_to_uci, search
 
 ft,bias,out,outbias = load_nnue('nets/nnue_128_v1.bin')
 positions=[

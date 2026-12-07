@@ -6,6 +6,7 @@ The alternating minimax of cumulative gains is reduced to scalar bounds.
 """
 import numpy as np
 from numba import njit
+from .config import USE_NRT
 from . import move as M
 from .attacks import PAWN_ATTACKS, KNIGHT_ATTACKS, KING_ATTACKS
 from .magic import rook_attacks, bishop_attacks
@@ -22,7 +23,7 @@ def _lowest_attacker(pieces, attackers, side):
             return kind, mask & (np.uint64(0) - mask)
     return -1, np.uint64(0)
 
-@njit(cache=True, _nrt=False)
+@njit(cache=True, _nrt=USE_NRT)
 def see(pieces, state, move):
     source = M.move_source(move)
     target = M.move_target(move)

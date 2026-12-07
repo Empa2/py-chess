@@ -4,8 +4,8 @@ from pathlib import Path
 from engine.board import load_fen, START_FEN
 from engine.nnue import load_nnue, refresh_accumulators, evaluate_accumulators, HIDDEN
 from engine.zobrist import compute_hash
-from engine.tt import create_tt
-from engine.search import (_negamax, _rfp_material_ok, MAX_PLY, MAX_MOVES, ALL_CHECKS, CHECK_RFP, CHECK_NMP)
+from engine.tt_reference import create_tt
+from engine.search_legacy import (_negamax, _rfp_material_ok, MAX_PLY, MAX_MOVES, ALL_CHECKS, CHECK_RFP, CHECK_NMP)
 from engine.search_stats import create_stats, get_stats
 NET = Path(__file__).resolve().parents[1] / 'nets' / 'nnue_128_v1.bin'
 

@@ -2,6 +2,54 @@
 
 This document records engine generations, important experiments and maintenance changes. Version numbers refer to development generations or Git tags where available. Experimental variants are not necessarily separate releases. Historical results are retained for context and are not proof of Elo improvements.
 
+## V18.0.0-alpha.1 — Performance and integrated memory architecture (candidate)
+
+Development on `experiment/v18-performance`. The integrated candidate has passed local Windows regression tests in both NRT modes. The integration commit and proposed `v18.0.0-alpha.1` tag have not yet been created; V17.0.0 remains the last confirmed release.
+
+### Added and changed
+
+- Optimized incremental NNUE accumulators, retaining the 128-unit network and int16 accumulator stack; replaced bit scans and population counts with LLVM intrinsics.
+- Reworked SEE to avoid temporary allocations and update attackers incrementally; applied experimental NRT disabling selectively to eligible compiled helpers (NNUE, SEE, board/hash, move generation and TT).
+- Removed unused recursive search code from the production path while preserving reference implementations for regression tests.
+- Combined piece and occupancy bitboards into a 15-element uint64 board in the hot search path.
+- Consolidated SEE cache, quiescence and negamax frames, undo records and history into a flat int32 workspace; kept board ply and negamax frame indices distinct.
+- Consolidated moves, killers and quiet-tried buffers into a uint16 workspace with direct offsets, avoiding temporary move-buffer views.
+- Consolidated current hash, repetition history, undo hashes and negamax frame keys into a uint64 workspace; retained support for incoming game history.
+- Adopted structured TT entries (16 bytes instead of 18, four entries per 64-byte aligned bucket), preserving bucket count and replacement semantics for deterministic benchmarks. UCI uses the integrated TT without format conversion.
+- Consolidated the winning search variants into production modules, retaining reference modules for testing and compatibility interfaces for existing board/perft callers.
+- Added `engine/config.py`, `CHESS_NRT=0/1` and benchmark `--nrt off/on`; off is the current default for explicitly configured helpers. Other kernels retain their existing NRT settings. Separate cache directories prevent mixing NRT modes; use a fresh cache base for changed code or compiler settings.
+
+### Architecture benchmark results
+
+40 positions, depth 8, five repetitions per position, static LMR, 32 MiB requested TT, Windows process affinity CPU 0. Reported runs used aggressive Numba optimization settings (`NUMBA_OPT=max`, `NUMBA_LLVM_REFPRUNE_PASS=1`, `NUMBA_LLVM_REFPRUNE_FLAGS=all`). All listed runs reported 12,628,329 nodes and 6,152,765 qnodes (48.72%). Times are sums of per-position medians; warm JIT throughput is measured. These are separate runs, not a controlled ABBA experiment.
+
+| Stage | NRT on NPS | NRT off NPS | On time (s) | Off time (s) | Decision |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Separate arrays (architecture baseline) | 1,228,379 | 1,547,155 | 10.280 | 8.162 | Reference |
+| Packed board | 1,267,537 | 1,589,328 | 9.963 | 7.946 | Retained |
+| Flat int32 workspace | 1,276,575 | 1,573,687 | 9.892 | 8.025 | Retained within extended workspace |
+| Extended int32 workspace | 1,334,723 | 1,664,976 | 9.461 | 7.585 | Retained |
+| Flat uint16 workspace | 1,329,644 | 1,683,437 | 9.498 | 7.502 | Retained |
+| Flat uint64 workspace | 1,427,435 | 1,764,472 | 8.847 | 7.157 | Retained |
+| Flat NNUE | 1,200,515 | 1,445,116 | 10.519 | 8.739 | Rejected |
+| Bitpacked TT | 1,390,398 | 1,702,943 | 9.083 | 7.416 | Rejected for throughput |
+| Structured TT | 1,435,402 | 1,766,638 | 8.798 | 7.148 | Retained |
+| Integrated candidate | 1,460,944 | 1,802,733 | 8.644 | 7.005 | Validated locally; tag pending |
+
+The integrated candidate improves throughput over the pinned architecture baseline by **16.52% with NRT off** and **18.93% with NRT on**. Relative to the structured-TT experiment, integration improves measured throughput by 2.04% and 1.78%, respectively. NRT off is 23.40% faster than on in the integrated candidate. This difference is not a direct measurement of runtime reference-counting cost. Earlier unpinned runs are not directly comparable to pinned runs.
+
+Flat NNUE was rejected after a substantial throughput regression; the multidimensional accumulator stack is retained. Bitpacked TT was slower than both the original and structured TT; structured TT was retained for its smaller entries and comparable throughput. The benchmark retains 1,048,576 entries (262,144 buckets); increasing capacity is a separate experiment that may change the tree. A stale-cache packed-board run was superseded by a fresh-cache retest.
+
+### Validation and limitations
+
+- Local full pytest runs: 1,387 passed, 1 skipped, zero failures in each NRT mode (49.30 s off, 112.70 s on in the reported runs). An additional run reported 52.14 s.
+- The skipped test is `tests/test_nnue.py:129`, which requires `NNUE_WEIGHTS` pointing to an external Bullet `quantised.bin`. The skip is expected without that file; the external-network test has not been run.
+- Updated the UCI lifecycle regression to inspect the structured TT depth field rather than the removed separate depth array.
+- Aggregate node counts are identical across the architecture runs; complete per-position CSV parity, controlled ABBA timings, cross-platform validation and playing-strength matches remain separate follow-up checks.
+- The internal `_nrt` compiler option is experimental and must remain selective; disabling it globally is not supported by this validation.
+
+Next: incremental null-move hashing, avoid unnecessary piece lookup in make/unmake, refresh LLVM/assembly and VTune profiles, evaluate PEXT and TT hot-path improvements, and test increased TT capacity and playing strength separately.
+
 ## V17.0.0 — Search lifecycle, adaptive time management and UCI robustness
 
 Merged into `main` and tagged `v17.0.0` at `17fb5dc` on the reported local repository; main is synchronized with origin/main. The remote tag itself has not been independently checked.

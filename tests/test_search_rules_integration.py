@@ -2,7 +2,7 @@
 import numpy as np
 from engine.board import load_fen
 from engine.zobrist import compute_hash
-from engine.search import _draw_info
+from engine.search_legacy import _draw_info
 
 
 def _position(fen):

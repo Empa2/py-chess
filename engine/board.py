@@ -196,3 +196,21 @@ def print_board(pieces):
         symbols = [BB_TO_PIECE.get(int(get_piece_at(pieces, rank * 8 + file)), ".") for file in range(8)]
         print(f"{rank + 1}  {' '.join(symbols)}")
     print("   a b c d e f g h")
+
+
+# Packed board used in the search hot path.
+WHITE_OCC = 12
+BLACK_OCC = 13
+BOTH_OCC = 14
+PACKED_BOARD_SIZE = 15
+
+
+def load_packed_fen(fen):
+    pieces, occupancy, state = load_fen(fen)
+    board = np.empty(PACKED_BOARD_SIZE, dtype=np.uint64)
+    for i in range(12):
+        board[i] = pieces[i]
+    board[WHITE_OCC] = occupancy[0]
+    board[BLACK_OCC] = occupancy[1]
+    board[BOTH_OCC] = occupancy[2]
+    return board, state

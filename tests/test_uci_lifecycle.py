@@ -97,7 +97,7 @@ def test_real_uci_lifecycle(monkeypatch, capsys, tmp_path):
 
         e.handle('ucinewgame')
         assert e.transposition_table is table and e.search_context is ctx and e.nnue_weights is weights
-        assert np.all(table[T.DEPTHS] == -1)
+        assert np.all(table[T.ENTRIES]["depth"] == -1)
         assert (e.fen, e.position_history) == uci.parse_position('position startpos')
         assert signature(go()) == snapshot
 
@@ -107,7 +107,7 @@ def test_real_uci_lifecycle(monkeypatch, capsys, tmp_path):
         e.handle('position fen ' + e.fen)
         assert go()['move'] != 0
         e.handle('setoption name Clear Hash')
-        assert np.all(table[T.DEPTHS] == -1)
+        assert np.all(table[T.ENTRIES]["depth"] == -1)
         go()
         e.handle('setoption name Hash value 2')
         assert e.transposition_table is None
@@ -119,10 +119,10 @@ def test_real_uci_lifecycle(monkeypatch, capsys, tmp_path):
         with pytest.raises(FileNotFoundError):
             e.handle(f'setoption name NNUEFile value {tmp_path / "missing.bin"}')
         assert e.nnue_weights is weights and e.transposition_table is table
-        assert np.any(table[T.DEPTHS] >= 0)
+        assert np.any(table[T.ENTRIES]["depth"] >= 0)
         e.handle(f'setoption name NNUEFile value {e.net}')
         assert e.nnue_weights is not weights and e.transposition_table is table
-        assert np.all(table[T.DEPTHS] == -1)
+        assert np.all(table[T.ENTRIES]["depth"] == -1)
         e.handle('position startpos')
         e.handle('setoption name Hash value 1')
         assert signature(go()) == snapshot

@@ -6,7 +6,7 @@ are preserved from the pre-cleanup search.py, including its shared helpers.
 from __future__ import annotations
 
 from numba import njit
-from .search import (
+from .search_legacy import (
     BETA_CUTOFFS,
     BOTH,
     CASTLING,

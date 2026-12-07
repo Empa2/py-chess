@@ -5,7 +5,7 @@ from pathlib import Path
 from engine.board import load_fen
 from engine.nnue import load_nnue, refresh_accumulators, HIDDEN
 from engine.zobrist import compute_hash
-from engine.search import _quiescence, MAX_PLY, MAX_MOVES, ALL_CHECKS, CHECK_DELTA, CHECK_SEE
+from engine.search_legacy import _quiescence, MAX_PLY, MAX_MOVES, ALL_CHECKS, CHECK_DELTA, CHECK_SEE
 from engine.search_stats import create_stats, get_stats
 
 

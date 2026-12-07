@@ -72,9 +72,43 @@ Merged into `main` and tagged `v17.0.0` at `17fb5dc`. All planned implementation
 
 Aggregate fixed-depth node counts match V16; equivalent per-position search and playing strength require separate verification. Persistent TT and game history may intentionally change search behavior.
 
-## V18 — Match testing, SPRT and tuning infrastructure
+## V18 — Performance architecture and throughput
 
-Next development milestone. Prefer established external match tooling where it meets requirements; avoid building a second chess rules engine merely to run matches.
+Development on `experiment/v18-performance`; integrated alpha candidate validated locally. Integration commit and `v18.0.0-alpha.1` tag pending.
+
+### Phase A — Memory architecture
+
+- [x] Optimize NNUE accumulators, bitboard intrinsics and allocation-free SEE; experiment with selective NRT disabling.
+- [x] Pack piece and occupancy bitboards.
+- [x] Combine SEE, quiescence and negamax stacks, undo and history into an int32 workspace.
+- [x] Consolidate move buffers into uint16 and hash buffers into uint64 workspaces using direct offsets.
+- [x] Compare flat NNUE and retain the original multidimensional accumulator layout after regression.
+- [x] Compare original, bitpacked and structured TT; retain 16-byte structured entries at the original capacity.
+- [x] Integrate the winning variants and remove parallel production experiment paths.
+- [x] Add selective NRT configuration and separate caches; support benchmark `--nrt on/off`.
+- [x] Verify aggregate fixed-depth nodes (12,628,329) and qnodes (6,152,765) across the experiments.
+- [x] Run full Windows regression suite in both NRT modes: 1,387 passed, one skipped, zero failures each.
+- [ ] Run optional external Bullet network test when the corresponding `quantised.bin` is available (`NNUE_WEIGHTS`).
+- [ ] Record integration commit and create `v18.0.0-alpha.1` tag.
+- [ ] Compare full per-position CSV fields and run controlled repeated/ABBA timing comparisons.
+
+Integrated candidate baseline: **1,802,733 NPS off / 1,460,944 NPS on**; +16.52% / +18.93% versus the pinned architecture baseline. No strength gain established.
+
+### Phase B — Isolated hot-path optimization
+
+- [ ] Incremental null-move hash: preserve side and en passant semantics and compare against full recomputation.
+- [ ] Avoid unnecessary captured-piece lookup for quiet moves in make/unmake, retaining special-move correctness.
+- [ ] Refresh VTune and LLVM/assembly profiles; measure remaining NRT calls and distinguish runtime cost from other code-generation effects.
+- [ ] Evaluate PEXT-based sliding attacks with a portable fallback and verified CPU support.
+- [ ] Optimize structured TT probe/store without changing replacement policy or capacity.
+- [ ] Investigate NNUE SIMD and slice removal while preserving accumulator dimensionality and exact arithmetic.
+- [ ] Reassess selective NRT disabling and validate both modes across supported platforms.
+- [ ] Evaluate larger structured TT capacity separately from layout changes using fixed-depth and paired-game tests.
+- [ ] Target 2 million NPS as a development goal, not a release requirement; validate correctness before retaining any optimization.
+
+### Phase C — Match testing, SPRT and tuning infrastructure
+
+Retained from the original V18 plan; to follow or run alongside isolated performance work. Prefer established external match tooling where it meets requirements; avoid building a second chess rules engine merely to run matches.
 
 - [ ] V18.1: Audit existing Cute Chess workflow and implement a reproducible match runner with UCI handshake, warm-up, timeout and failure handling.
 - [ ] V18.2: Add paired openings, reversed colors, fixed seeds and opening-set validation.

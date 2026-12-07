@@ -2,6 +2,7 @@
 from pathlib import Path
 import numpy as np
 from numba import njit
+from .config import USE_NRT
 
 INPUTS = 768
 HIDDEN = 128
@@ -68,7 +69,7 @@ def refresh_accumulators(pieces, ft, bias, accumulators):
             bits &= bits - np.uint64(1)
 
 
-@njit(cache=True, _nrt=False)
+@njit(cache=True, _nrt=USE_NRT)
 def evaluate_accumulators(accumulators, side, output_weights, output_bias):
     us = side
     them = 1-side

@@ -4,7 +4,7 @@ import pytest
 from numba import njit
 from engine.board import load_fen
 from engine.movegen import generate_tactical_moves
-from engine.search import _next_tactical_see
+from engine.search_legacy import _next_tactical_see
 from engine.see import see
 from test_legal_probe import FENS
 
