@@ -195,17 +195,28 @@ ALL_CHECKS = (
 # -----------------------------------------------------------------------------
 # Move ordering: TT move, captures (MVV-LVA), promotions
 # -----------------------------------------------------------------------------
+
+
 @njit(inline="always")
 def _order_score(
-    pieces, move, tt_move, use_killers, workspace_i32, exchange, history_base, killer_1, killer_2
+    pieces,
+    move,
+    tt_move,
+    use_killers,
+    workspace_i32,
+    exchange,
+    history_base,
+    killer_1,
+    killer_2,
+    is_capture,
+    is_promotion,
 ):
     if int(move) == tt_move:
         return 100000
 
-    flag = M.move_flag(move)
     value = 0
 
-    if M.is_capture(move):
+    if is_capture:
         if use_killers:
             if exchange >= 0:
                 value += 10000 + exchange
@@ -215,7 +226,7 @@ def _order_score(
             target = M.move_target(move)
             victim = get_piece_at(pieces, target)
 
-            if flag == M.EN_PASSANT:
+            if M.move_flag(move) == M.EN_PASSANT:
                 victim = 0
 
             attacker = get_piece_at(pieces, M.move_source(move))
@@ -223,10 +234,10 @@ def _order_score(
             if victim >= 0 and attacker >= 0:
                 value += 10000 + 10 * PIECE_VALUE[victim % 6] - PIECE_VALUE[attacker % 6]
 
-    if M.is_promotion(move):
+    if is_promotion:
         value += 9000 + PIECE_VALUE[M.promotion_piece(move)]
 
-    if use_killers and not M.is_capture(move) and not M.is_promotion(move):
+    if use_killers and not is_capture and not is_promotion:
         if int(move) == killer_1:
             return 8000
 
@@ -246,7 +257,9 @@ def _order_score(
 def _next_move(
     workspace_u16, ply, first, count, pieces, state, tt_move, use_killers, workspace_i32
 ):
-    """Preserve selection order with hoisted invariant values."""
+    """Preserve selection order with hoisted invariants
+    and shared move decoding.
+    """
 
     move_base = MOVES_OFFSET + ply * MAX_MOVES
     see_base = SEE_OFFSET + ply * MAX_MOVES
@@ -285,9 +298,14 @@ def _next_move(
 
     for j in range(first, count):
         move = workspace_u16[move_base + j]
+
+        # V18c.3: Decode move properties once per candidate.
+        is_capture = M.is_capture(move)
+        is_promotion = M.is_promotion(move)
+
         exchange = 0
 
-        if use_killers and int(move) != tt_move and M.is_capture(move):
+        if use_killers and int(move) != tt_move and is_capture:
             exchange = workspace_i32[see_base + j]
 
             if exchange == SEE_UNCOMPUTED:
@@ -304,6 +322,8 @@ def _next_move(
             history_base,
             killer_1,
             killer_2,
+            is_capture,
+            is_promotion,
         )
 
         if score > best_score:
@@ -312,9 +332,11 @@ def _next_move(
     tmp = workspace_u16[move_base + first]
     workspace_u16[move_base + first] = workspace_u16[move_base + best]
     workspace_u16[move_base + best] = tmp
+
     cached = workspace_i32[see_base + first]
     workspace_i32[see_base + first] = workspace_i32[see_base + best]
     workspace_i32[see_base + best] = cached
+
     return workspace_u16[move_base + first]
 
 
