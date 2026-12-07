@@ -11,6 +11,7 @@ from numba import njit
 from .board import (START_FEN, SIDE, HALFMOVE, EN_PASSANT, CASTLING,
                     get_piece_at, load_packed_fen, WHITE_OCC, BOTH_OCC)
 from .constants import WHITE, BOTH
+from .config import USE_NRT
 from .workspace import (MAX_MOVES, MOVES_OFFSET, KILLERS_OFFSET, QUIET_OFFSET, U16_SIZE,
                         HASH_KEY_OFFSET, UNDO_HASH_OFFSET, NKEYS_OFFSET, HASHES_OFFSET,
                         Q_FRAME_SIZE, N_FRAME_SIZE, N_MAX_FRAMES, SEE_OFFSET, Q_OFFSET, N_OFFSET,
@@ -365,7 +366,7 @@ def _q_enter(board, state, ply, alpha, beta, workspace_u16, workspace_i32, works
     return False, 0, alpha, check, stand, count
 
 
-@njit(nogil=True, cache=True)
+@njit(nogil=True, cache=True, _nrt=USE_NRT)
 def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspace_u64, acc, ft, out, out_bias, stats,
                           stop_flag, workspace_i32, offset, checks,
                           known_check, known_claimable, see_margin):
