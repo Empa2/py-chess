@@ -63,6 +63,16 @@ def compute_hash(pieces, side, castling, en_passant):
 
 
 @njit(inline="always")
+def null_move_hash(board, old_key, old_side, old_ep):
+    """Hash after a null move clears EP and flips the side to move.
+
+    Use the pre-null side and EP square to remove exactly the EP component
+    present in old_key. Pieces and castling rights remain unchanged.
+    """
+    return old_key ^ SIDE_KEY ^ _ep_key(board, old_side, old_ep)
+
+
+@njit(inline="always")
 def xor_piece(h, piece, square):
     return h ^ PIECE_KEYS[piece, square]
 
@@ -178,4 +188,3 @@ def make_move_hashed_packed(board, state, move, workspace_i32, workspace_u64, pl
 def unmake_move_hashed_packed(board, state, move, workspace_i32, workspace_u64, ply):
     unmake_move_packed(board, state, move, workspace_i32, ply)
     workspace_u64[HASH_KEY_OFFSET] = workspace_u64[UNDO_HASH_OFFSET + ply]
-

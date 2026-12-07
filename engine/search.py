@@ -21,7 +21,7 @@ from . import move as M
 from .movegen import generate_tactical_compact_packed as generate_tactical_compact, generate_moves_packed as generate_moves
 from .movegen import in_check, has_legal_noncastle_move_packed as has_legal_noncastle_move
 from .make_move import make_move_packed as make_move, unmake_move_packed as unmake_move
-from .zobrist import compute_hash, make_move_hashed_packed as make_move_hashed, unmake_move_hashed_packed as unmake_move_hashed
+from .zobrist import compute_hash, null_move_hash, make_move_hashed_packed as make_move_hashed, unmake_move_hashed_packed as unmake_move_hashed
 from .nnue import HIDDEN, load_nnue, refresh_accumulators, evaluate_accumulators
 from .nnue_accumulator import update_accumulator_stack
 from .rules import (is_basic_dead_position, repetition_count,
@@ -747,8 +747,7 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                         old_key = workspace_u64[HASH_KEY_OFFSET]
                         state[SIDE] = 1 - old_side
                         state[EN_PASSANT] = -1
-                        workspace_u64[HASH_KEY_OFFSET] = compute_hash(board, state[SIDE],
-                                                   state[CASTLING], state[EN_PASSANT])
+                        workspace_u64[HASH_KEY_OFFSET] = null_move_hash(board, old_key, old_side, old_ep)
                         workspace_u64[HASHES_OFFSET + offset + ply + 1] = workspace_u64[HASH_KEY_OFFSET]
                         for c in range(2):
                             for j in range(HIDDEN):
