@@ -584,7 +584,7 @@ N_EXIT = 12
 # Zobrist frame keys live in workspace_u64, indexed by frame.
 
 
-@njit(nogil=True, cache=True)
+@njit(nogil=True, cache=True, _nrt=USE_NRT)
 def _negamax_iterative(board, state, depth, ply, alpha, beta,
              workspace_u16, workspace_u64, acc, ft, out,
              out_bias, tt, stats, stop_flag, workspace_i32, offset, checks, allow_null, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_config=FUTILITY_CONFIG):
