@@ -277,14 +277,16 @@ class UCIEngine:
             send("option name AdaptiveTime type check default true")
             send("uciok")
         elif op == "isready":
-            # isready must not start a second search while go is running.
-            if not self.warmed_up and not (self.thread is not None and self.thread.is_alive()):
+            if not self.warmed_up and not (
+                self.thread is not None and self.thread.is_alive()
+            ):
                 search(
                     fen=START_FEN,
                     nnue_weights=self._get_nnue_weights(),
-                    max_depth=1,
+                    max_depth=3,
                     tt_mb=1,
-                    verbose=False
+                    verbose=False,
+                    collect_pv=True
                 )
                 self.warmed_up = True
 
