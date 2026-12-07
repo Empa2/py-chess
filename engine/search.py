@@ -1,66 +1,144 @@
 """V18 iterative search using packed board, flat workspaces and structured TT."""
+
 from __future__ import annotations
 
 import argparse
 from operator import index
 from pathlib import Path
 from time import perf_counter
+
 import numpy as np
 from numba import njit
 
-from .board import (START_FEN, SIDE, HALFMOVE, EN_PASSANT, CASTLING,
-                    get_piece_at, load_packed_fen, WHITE_OCC, BOTH_OCC)
-from .constants import WHITE, BOTH
-from .config import USE_NRT
-from .workspace import (MAX_MOVES, MOVES_OFFSET, KILLERS_OFFSET, QUIET_OFFSET, U16_SIZE,
-                        HASH_KEY_OFFSET, UNDO_HASH_OFFSET, NKEYS_OFFSET, HASHES_OFFSET,
-                        Q_FRAME_SIZE, N_FRAME_SIZE, N_MAX_FRAMES, SEE_OFFSET, Q_OFFSET, N_OFFSET,
-                        UNDO_OFFSET, UNDO_WIDTH, HISTORY_OFFSET, WORKSPACE_SIZE)
-from .bitboard import pop_count
-from .see import see
 from . import move as M
-from .movegen import generate_tactical_compact_packed as generate_tactical_compact, generate_moves_packed as generate_moves
-from .movegen import in_check, has_legal_noncastle_move_packed as has_legal_noncastle_move
-from .make_move import make_move_packed as make_move, unmake_move_packed as unmake_move
-from .zobrist import compute_hash, null_move_hash, make_move_hashed_packed as make_move_hashed, unmake_move_hashed_packed as unmake_move_hashed
-from .nnue import HIDDEN, load_nnue, refresh_accumulators, evaluate_accumulators
-from .nnue_accumulator import update_accumulator_stack
-from .rules import (is_basic_dead_position, repetition_count,
-                    FIFTY_MOVE_CLAIM, SEVENTY_FIVE_MOVE_AUTO,
-                    THREEFOLD_CLAIM, FIVEFOLD_AUTO)
-from .search_stats import (
-    NODES, QNODES, EVAL_CALLS, TT_PROBES, TT_HITS, TT_CUTOFFS,
-    BETA_CUTOFFS, FIRST_MOVE_CUTOFFS, LEGAL_MOVES_SEARCHED,
-    PVS_NULL_WINDOW_SEARCHES, PVS_RESEARCHES,
-    ASPIRATION_FAIL_LOW, ASPIRATION_FAIL_HIGH,
-    ASPIRATION_RESEARCHES, ASPIRATION_ROOT_SEARCHES,
-    Q_STAND_PAT_CUTOFFS, Q_BETA_CUTOFFS,
-    QUIET_BETA_CUTOFFS, KILLER_BETA_CUTOFFS, HISTORY_BETA_CUTOFFS,
-    Q_DELTA_ELIGIBLE, Q_DELTA_MARGIN_FAIL, Q_DELTA_CHECK_EXEMPT, Q_DELTA_PRUNED,
-    NMP_ATTEMPTS, NMP_SKIPPED_MATERIAL, NMP_SKIPPED_STATIC,
-    NMP_FAIL_HIGH, NMP_VERIFICATIONS, NMP_VERIFICATION_REJECTS, NMP_CUTOFFS,
-    LMR_ELIGIBLE, LMR_REDUCTIONS, LMR_FAIL_LOW, LMR_RESEARCHES,
-    LMR_RESEARCH_FAIL_HIGH, LMR_RESEARCH_REJECTS, LMR_SKIPPED_CHECK,
-    LMR_SKIPPED_TACTICAL, LMR_SKIPPED_PRIORITY,
-    LMR_REDUCTION_1, LMR_REDUCTION_2,
-    Q_SEE_ELIGIBLE, Q_SEE_BELOW, Q_SEE_CHECK_EXEMPT, Q_SEE_ENDGAME_EXEMPT, Q_SEE_PRUNED,
-    RFP_ATTEMPTS, RFP_CUTOFFS, RFP_SKIPPED_MATERIAL, RFP_STALEMATES,
-    FP_ATTEMPTS, FP_ELIGIBLE, FP_CHECK_EXEMPT, FP_PRUNED,
-    NODE_LIMIT, create_stats, get_stats,
+from .bitboard import pop_count
+from .board import (
+    BOTH_OCC,
+    CASTLING,
+    EN_PASSANT,
+    HALFMOVE,
+    SIDE,
+    START_FEN,
+    WHITE_OCC,
+    get_piece_at,
+    load_packed_fen,
 )
+from .config import USE_NRT
+from .constants import BOTH, WHITE
+from .make_move import make_move_packed as make_move
+from .make_move import unmake_move_packed as unmake_move
+from .movegen import generate_moves_packed as generate_moves
+from .movegen import generate_tactical_compact_packed as generate_tactical_compact
+from .movegen import has_legal_noncastle_move_packed as has_legal_noncastle_move
+from .movegen import in_check
+from .nnue import HIDDEN, evaluate_accumulators, load_nnue, refresh_accumulators
+from .nnue_accumulator import update_accumulator_stack
 from .pv import extract_pv
+from .rules import (
+    FIFTY_MOVE_CLAIM,
+    FIVEFOLD_AUTO,
+    SEVENTY_FIVE_MOVE_AUTO,
+    THREEFOLD_CLAIM,
+    is_basic_dead_position,
+    repetition_count,
+)
+from .search_stats import (
+    ASPIRATION_FAIL_HIGH,
+    ASPIRATION_FAIL_LOW,
+    ASPIRATION_RESEARCHES,
+    ASPIRATION_ROOT_SEARCHES,
+    BETA_CUTOFFS,
+    EVAL_CALLS,
+    FIRST_MOVE_CUTOFFS,
+    FP_ATTEMPTS,
+    FP_CHECK_EXEMPT,
+    FP_ELIGIBLE,
+    FP_PRUNED,
+    HISTORY_BETA_CUTOFFS,
+    KILLER_BETA_CUTOFFS,
+    LEGAL_MOVES_SEARCHED,
+    LMR_ELIGIBLE,
+    LMR_FAIL_LOW,
+    LMR_REDUCTION_1,
+    LMR_REDUCTION_2,
+    LMR_REDUCTIONS,
+    LMR_RESEARCH_FAIL_HIGH,
+    LMR_RESEARCH_REJECTS,
+    LMR_RESEARCHES,
+    LMR_SKIPPED_CHECK,
+    LMR_SKIPPED_PRIORITY,
+    LMR_SKIPPED_TACTICAL,
+    NMP_ATTEMPTS,
+    NMP_CUTOFFS,
+    NMP_FAIL_HIGH,
+    NMP_SKIPPED_MATERIAL,
+    NMP_SKIPPED_STATIC,
+    NMP_VERIFICATION_REJECTS,
+    NMP_VERIFICATIONS,
+    NODE_LIMIT,
+    NODES,
+    PVS_NULL_WINDOW_SEARCHES,
+    PVS_RESEARCHES,
+    Q_BETA_CUTOFFS,
+    Q_DELTA_CHECK_EXEMPT,
+    Q_DELTA_ELIGIBLE,
+    Q_DELTA_MARGIN_FAIL,
+    Q_DELTA_PRUNED,
+    Q_SEE_BELOW,
+    Q_SEE_CHECK_EXEMPT,
+    Q_SEE_ELIGIBLE,
+    Q_SEE_ENDGAME_EXEMPT,
+    Q_SEE_PRUNED,
+    Q_STAND_PAT_CUTOFFS,
+    QNODES,
+    QUIET_BETA_CUTOFFS,
+    RFP_ATTEMPTS,
+    RFP_CUTOFFS,
+    RFP_SKIPPED_MATERIAL,
+    RFP_STALEMATES,
+    TT_CUTOFFS,
+    TT_HITS,
+    TT_PROBES,
+    create_stats,
+    get_stats,
+)
+from .see import see
 from .tt import (
+    MATE_SCORE,
+    MAX_PLY,
+    TT_EXACT,
+    TT_LOWER,
+    TT_UPPER,
     create_tt,
     new_generation,
     prepare_tt_for_search,
     probe_tt,
     store_tt,
-    TT_EXACT,
-    TT_LOWER,
-    TT_UPPER,
-    MATE_SCORE,
-    MAX_PLY,
 )
+from .workspace import (
+    HASH_KEY_OFFSET,
+    HASHES_OFFSET,
+    HISTORY_OFFSET,
+    KILLERS_OFFSET,
+    MAX_MOVES,
+    MOVES_OFFSET,
+    N_FRAME_SIZE,
+    N_MAX_FRAMES,
+    N_OFFSET,
+    NKEYS_OFFSET,
+    Q_FRAME_SIZE,
+    Q_OFFSET,
+    QUIET_OFFSET,
+    SEE_OFFSET,
+    U16_SIZE,
+    UNDO_HASH_OFFSET,
+    UNDO_OFFSET,
+    UNDO_WIDTH,
+    WORKSPACE_SIZE,
+)
+from .zobrist import compute_hash, null_move_hash
+from .zobrist import make_move_hashed_packed as make_move_hashed
+from .zobrist import unmake_move_hashed_packed as unmake_move_hashed
 
 # -----------------------------------------------------------------------------
 # Constants
@@ -103,98 +181,141 @@ NMP_MIN_DEPTH = 3
 NMP_VERIFY_DEPTH = 6
 NMP_ENDGAME_GUARD = True  # Skip NMP if either side has at most 1 rook + 1 minor and no queen.
 DELTA_MARGIN = 200  # Centipawns. Experimental; adjust only after benchmarking.
-ALL_CHECKS = CHECK_MATERIAL | CHECK_REPETITION | CHECK_STALEMATE | CHECK_DELTA | CHECK_NMP | CHECK_LMR | CHECK_SEE
-
+ALL_CHECKS = (
+    CHECK_MATERIAL
+    | CHECK_REPETITION
+    | CHECK_STALEMATE
+    | CHECK_DELTA
+    | CHECK_NMP
+    | CHECK_LMR
+    | CHECK_SEE
+)
 
 
 # -----------------------------------------------------------------------------
 # Move ordering: TT move, captures (MVV-LVA), promotions
 # -----------------------------------------------------------------------------
 @njit(inline="always")
-def _order_score(pieces, state, move, tt_move, workspace_u16, ply, use_killers, workspace_i32, exchange):
-    # Reuse the best move found by an earlier TT search first.
+def _order_score(
+    pieces, move, tt_move, use_killers, workspace_i32, exchange, history_base, killer_1, killer_2
+):
     if int(move) == tt_move:
         return 100000
 
     flag = M.move_flag(move)
     value = 0
+
     if M.is_capture(move):
         if use_killers:
-            # V10.3: generated captures have a valid mover and victim.
-            # SEE is already cached by _next_move; no extra piece lookup.
             if exchange >= 0:
                 value += 10000 + exchange
             else:
                 value -= 10000 - exchange
         else:
-            # Preserve quiescence MVV-LVA and tactical-first ordering.
             target = M.move_target(move)
             victim = get_piece_at(pieces, target)
+
             if flag == M.EN_PASSANT:
-                victim = 0  # a pawn
+                victim = 0
+
             attacker = get_piece_at(pieces, M.move_source(move))
+
             if victim >= 0 and attacker >= 0:
                 value += 10000 + 10 * PIECE_VALUE[victim % 6] - PIECE_VALUE[attacker % 6]
+
     if M.is_promotion(move):
         value += 9000 + PIECE_VALUE[M.promotion_piece(move)]
-    # Killer moves are quiet moves that caused a beta cutoff at the same ply.
-    # All captures and promotions retain their original higher priority.
+
     if use_killers and not M.is_capture(move) and not M.is_promotion(move):
-        if int(move) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 0]):
+        if int(move) == killer_1:
             return 8000
-        if int(move) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 1]):
+
+        if int(move) == killer_2:
             return 7000
-        # Learned ordering for non-killer quiet moves, independent of ply.
+
         fr = M.move_source(move)
         to = M.move_target(move)
-        return int(workspace_i32[HISTORY_OFFSET + (state[SIDE]) * 4096 + (fr) * 64 + (to)])
+
+        history_index = np.uint64(history_base + fr * 64 + to)
+        return int(workspace_i32[history_index])
+
     return value
 
 
 @njit(inline="always")
-def _next_move(workspace_u16, ply, first, count, pieces, state, tt_move, use_killers, workspace_i32):
-    """Selection order; each capture's SEE is evaluated at most once per node.
+def _next_move(
+    workspace_u16, ply, first, count, pieces, state, tt_move, use_killers, workspace_i32
+):
+    """Preserve selection order with hoisted invariant values."""
 
-    History and killer scores are recalculated as before because searches of
-    earlier sibling moves can update those tables. Only SEE is memoized.
-    Cache entries follow their corresponding moves when slots are swapped.
-    """
+    move_base = MOVES_OFFSET + ply * MAX_MOVES
     see_base = SEE_OFFSET + ply * MAX_MOVES
-    # V10.4: the TT move has absolute ordering priority. Find it before
-    # scoring any other move; only select it if present in the generated list.
-    # Keep the same swap as selection sort, including the SEE cache slot.
+
+    # Preserve the existing TT-move fast path.
     if use_killers and first == 0 and tt_move != 0:
         for j in range(first, count):
-            if int(workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + j]) == tt_move:
-                tmp = workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + first]
-                workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + first] = workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + j]
-                workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + j] = tmp
+            if int(workspace_u16[move_base + j]) == tt_move:
+                tmp = workspace_u16[move_base + first]
+
+                workspace_u16[move_base + first] = workspace_u16[move_base + j]
+                workspace_u16[move_base + j] = tmp
+
                 cached = workspace_i32[see_base + first]
+
                 workspace_i32[see_base + first] = workspace_i32[see_base + j]
                 workspace_i32[see_base + j] = cached
-                return workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + first]
+
+                return workspace_u16[move_base + first]
+
+    # Hoist values that remain invariant during this call.
+    history_base = 0
+    killer_1 = 0
+    killer_2 = 0
+
+    if use_killers:
+        history_base = HISTORY_OFFSET + state[SIDE] * 4096
+
+        killer_base = KILLERS_OFFSET + ply * 2
+
+        killer_1 = int(workspace_u16[killer_base])
+        killer_2 = int(workspace_u16[killer_base + 1])
 
     best = first
     best_score = -999999
+
     for j in range(first, count):
-        move = workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + j]
+        move = workspace_u16[move_base + j]
         exchange = 0
+
         if use_killers and int(move) != tt_move and M.is_capture(move):
             exchange = workspace_i32[see_base + j]
+
             if exchange == SEE_UNCOMPUTED:
                 exchange = see(pieces, state, move)
                 workspace_i32[see_base + j] = exchange
-        score = _order_score(pieces, state, move, tt_move, workspace_u16, ply,
-                             use_killers, workspace_i32, exchange)
+
+        score = _order_score(
+            pieces,
+            move,
+            tt_move,
+            use_killers,
+            workspace_i32,
+            exchange,
+            history_base,
+            killer_1,
+            killer_2,
+        )
+
         if score > best_score:
             best, best_score = j, score
-    tmp = workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + first]
-    workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + first] = workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + best]
-    workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + best] = tmp
+
+    tmp = workspace_u16[move_base + first]
+    workspace_u16[move_base + first] = workspace_u16[move_base + best]
+    workspace_u16[move_base + best] = tmp
     cached = workspace_i32[see_base + first]
     workspace_i32[see_base + first] = workspace_i32[see_base + best]
     workspace_i32[see_base + best] = cached
-    return workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + first]
+    return workspace_u16[move_base + first]
 
 
 @njit(inline="always")
@@ -207,13 +328,17 @@ def _next_tactical_see(workspace_u16, workspace_i32, ply, first, count, pieces, 
     if first == 0:
         # Cache SEE scores once per node.
         for j in range(count):
-            workspace_i32[see_base + j] = see(pieces, state, workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + j])
+            workspace_i32[see_base + j] = see(
+                pieces, state, workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + j]
+            )
     best = first
     for j in range(first + 1, count):
         if workspace_i32[see_base + j] > workspace_i32[see_base + best]:
             best = j
     tmp = workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + first]
-    workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + first] = workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + best]
+    workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + first] = workspace_u16[
+        MOVES_OFFSET + ply * MAX_MOVES + best
+    ]
     workspace_u16[MOVES_OFFSET + ply * MAX_MOVES + best] = tmp
     cached = workspace_i32[see_base + first]
     workspace_i32[see_base + first] = workspace_i32[see_base + best]
@@ -249,8 +374,17 @@ def _advance_nnue(stack, ply, ft, pieces, state, move, workspace_i32):
         rf = 0 if side == WHITE else 56
         rt = 3 if side == WHITE else 59
     update_accumulator_stack(
-        stack, ply, ft, mover, fr, to,
-        captured, captured_sq, new_piece, rf, rt,
+        stack,
+        ply,
+        ft,
+        mover,
+        fr,
+        to,
+        captured,
+        captured_sq,
+        new_piece,
+        rf,
+        rt,
     )
 
 
@@ -303,8 +437,25 @@ Q_STATE, Q_ALPHA, Q_BETA, Q_CHECK, Q_STAND, Q_COUNT, Q_INDEX, Q_LEGAL, Q_ENDGAME
 
 
 @njit(inline="always")
-def _q_enter(board, state, ply, alpha, beta, workspace_u16, workspace_i32, workspace_u64, acc, out, out_bias, stats, stop_flag,
-             offset, checks, known_check, known_claimable):
+def _q_enter(
+    board,
+    state,
+    ply,
+    alpha,
+    beta,
+    workspace_u16,
+    workspace_i32,
+    workspace_u64,
+    acc,
+    out,
+    out_bias,
+    stats,
+    stop_flag,
+    offset,
+    checks,
+    known_check,
+    known_claimable,
+):
     if stats[NODE_LIMIT] and stats[NODES] + stats[QNODES] >= stats[NODE_LIMIT]:
         stop_flag[0] = 1
         return True, 0, alpha, False, 0, 0
@@ -324,20 +475,23 @@ def _q_enter(board, state, ply, alpha, beta, workspace_u16, workspace_i32, works
         # Automatic draws and claimable checkmates were resolved by negamax.
         automatic, claimable = False, known_claimable
     if automatic:
-        if check and not _has_legal_move(board, state, ply,
-                                         workspace_u16, workspace_i32, workspace_u64):
+        if check and not _has_legal_move(
+            board, state, ply, workspace_u16, workspace_i32, workspace_u64
+        ):
             return True, -MATE_SCORE + ply, alpha, False, 0, 0
         return True, 0, alpha, False, 0, 0
     if claimable:
         # Claim is an optional action, except in an actual checkmate.
-        if check and not _has_legal_move(board, state, ply,
-                                         workspace_u16, workspace_i32, workspace_u64):
+        if check and not _has_legal_move(
+            board, state, ply, workspace_u16, workspace_i32, workspace_u64
+        ):
             return True, -MATE_SCORE + ply, alpha, False, 0, 0
         if alpha < 0:
             alpha = 0
         if alpha >= beta:
-            if not check and not _has_legal_move(board, state, ply,
-                                                 workspace_u16, workspace_i32, workspace_u64):
+            if not check and not _has_legal_move(
+                board, state, ply, workspace_u16, workspace_i32, workspace_u64
+            ):
                 return True, 0, alpha, False, 0, 0
             return True, 0, alpha, False, 0, 0
 
@@ -350,8 +504,8 @@ def _q_enter(board, state, ply, alpha, beta, workspace_u16, workspace_i32, works
             # A stand-pat cutoff is invalid in stalemate. Verify that at
             # least one fully legal move exists before accepting the cutoff.
             if not (checks & CHECK_STALEMATE) or _has_legal_move(
-                    board, state, ply,
-                    workspace_u16, workspace_i32, workspace_u64):
+                board, state, ply, workspace_u16, workspace_i32, workspace_u64
+            ):
                 stats[Q_STAND_PAT_CUTOFFS] += 1
                 return True, stand, alpha, False, 0, 0
             return True, 0, alpha, False, 0, 0
@@ -362,14 +516,34 @@ def _q_enter(board, state, ply, alpha, beta, workspace_u16, workspace_i32, works
         count = generate_moves(board, state, workspace_u16, MOVES_OFFSET + ply * MAX_MOVES)
     else:
         # V12.2: no virtual indices needed for SEE ordering.
-        count = generate_tactical_compact(board, state, workspace_u16, MOVES_OFFSET + ply * MAX_MOVES)
+        count = generate_tactical_compact(
+            board, state, workspace_u16, MOVES_OFFSET + ply * MAX_MOVES
+        )
     return False, 0, alpha, check, stand, count
 
 
 @njit(nogil=True, cache=True, _nrt=USE_NRT)
-def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspace_u64, acc, ft, out, out_bias, stats,
-                          stop_flag, workspace_i32, offset, checks,
-                          known_check, known_claimable, see_margin):
+def _quiescence_iterative(
+    board,
+    state,
+    ply,
+    alpha,
+    beta,
+    workspace_u16,
+    workspace_u64,
+    acc,
+    ft,
+    out,
+    out_bias,
+    stats,
+    stop_flag,
+    workspace_i32,
+    offset,
+    checks,
+    known_check,
+    known_claimable,
+    see_margin,
+):
     root_ply = ply
     phase = Q_ENTER
     result = 0
@@ -381,8 +555,22 @@ def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspa
     while True:
         if phase == Q_ENTER:
             terminal, result, alpha, check, stand, count = _q_enter(
-                board, state, ply, alpha, beta, workspace_u16, workspace_i32, workspace_u64, acc, out, out_bias, stats, stop_flag,
-                offset, checks, known_check if ply == root_ply else -1,
+                board,
+                state,
+                ply,
+                alpha,
+                beta,
+                workspace_u16,
+                workspace_i32,
+                workspace_u64,
+                acc,
+                out,
+                out_bias,
+                stats,
+                stop_flag,
+                offset,
+                checks,
+                known_check if ply == root_ply else -1,
                 known_claimable if ply == root_ply else False,
             )
             if terminal:
@@ -412,8 +600,7 @@ def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspa
 
         if phase == Q_AFTER_CHILD:
             move = np.uint16(workspace_i32[Q_OFFSET + (ply) * Q_FRAME_SIZE + Q_MOVE])
-            unmake_move_hashed(board, state, move,
-                               workspace_i32, workspace_u64, ply)
+            unmake_move_hashed(board, state, move, workspace_i32, workspace_u64, ply)
             if stop_flag[0]:
                 result = 0
                 phase = Q_EXIT
@@ -435,8 +622,9 @@ def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspa
             if not legal_found:
                 if check:
                     result = -MATE_SCORE + ply
-                elif not _has_legal_move(board, state, ply, workspace_u16,
-                                         workspace_i32, workspace_u64):
+                elif not _has_legal_move(
+                    board, state, ply, workspace_u16, workspace_i32, workspace_u64
+                ):
                     result = 0
             phase = Q_EXIT
             continue
@@ -450,20 +638,30 @@ def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspa
         ordinary_capture = not check and capture and not promotion
         en_passant = M.move_flag(move) == M.EN_PASSANT
         # Delta pruning uses the captured piece saved by make_move_hashed.
-        delta_eligible = (ordinary_capture and (checks & CHECK_DELTA) != 0)
+        delta_eligible = ordinary_capture and (checks & CHECK_DELTA) != 0
         # V13.1: keep special moves and mate-score windows intact.
-        see_eligible = (ordinary_capture and (checks & CHECK_SEE) != 0
-                        and not en_passant
-                        and alpha > -MATE_SCORE + MAX_PLY
-                        and beta < MATE_SCORE - MAX_PLY)
+        see_eligible = (
+            ordinary_capture
+            and (checks & CHECK_SEE) != 0
+            and not en_passant
+            and alpha > -MATE_SCORE + MAX_PLY
+            and beta < MATE_SCORE - MAX_PLY
+        )
         exchange = 0
         if see_eligible:
-            exchange = (see(board, state, move) if count == 1
-                        else workspace_i32[SEE_OFFSET + (ply) * MAX_MOVES + i])
+            exchange = (
+                see(board, state, move)
+                if count == 1
+                else workspace_i32[SEE_OFFSET + (ply) * MAX_MOVES + i]
+            )
         i += 1
         legal = make_move_hashed(
-            board, state, move,
-            workspace_i32, workspace_u64, ply,
+            board,
+            state,
+            move,
+            workspace_i32,
+            workspace_u64,
+            ply,
         )
         if legal:
             legal_found = True
@@ -481,8 +679,7 @@ def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspa
                     gives_check = int(in_check(state[SIDE], board, board[BOTH_OCC]))
                     if gives_check == 0:
                         stats[Q_DELTA_PRUNED] += 1
-                        unmake_move_hashed(board, state, move,
-                                           workspace_i32, workspace_u64, ply)
+                        unmake_move_hashed(board, state, move, workspace_i32, workspace_u64, ply)
                         if stop_flag[0]:
                             result = 0
                             phase = Q_EXIT
@@ -507,8 +704,9 @@ def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspa
                             stats[Q_SEE_CHECK_EXEMPT] += 1
                         else:
                             stats[Q_SEE_PRUNED] += 1
-                            unmake_move_hashed(board, state, move,
-                                               workspace_i32, workspace_u64, ply)
+                            unmake_move_hashed(
+                                board, state, move, workspace_i32, workspace_u64, ply
+                            )
                             if stop_flag[0]:
                                 result = 0
                                 phase = Q_EXIT
@@ -532,8 +730,12 @@ def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspa
                 ply += 1
                 continue
         unmake_move_hashed(
-            board, state, move,
-            workspace_i32, workspace_u64, ply,
+            board,
+            state,
+            move,
+            workspace_i32,
+            workspace_u64,
+            ply,
         )
         if stop_flag[0]:
             result = 0
@@ -541,12 +743,47 @@ def _quiescence_iterative(board, state, ply, alpha, beta, workspace_u16, workspa
 
 
 @njit(nogil=True, inline="always")
-def _quiescence(board, state, ply, alpha, beta, workspace_u16, workspace_u64, acc, ft, out, out_bias, stats, stop_flag,
-                workspace_i32, offset, checks, known_check, known_claimable,
-                see_margin=SEE_PRUNING_MARGIN):
+def _quiescence(
+    board,
+    state,
+    ply,
+    alpha,
+    beta,
+    workspace_u16,
+    workspace_u64,
+    acc,
+    ft,
+    out,
+    out_bias,
+    stats,
+    stop_flag,
+    workspace_i32,
+    offset,
+    checks,
+    known_check,
+    known_claimable,
+    see_margin=SEE_PRUNING_MARGIN,
+):
     # Workspace is allocated outside the compiled search.
     return _quiescence_iterative(
-        board, state, ply, alpha, beta, workspace_u16, workspace_u64, acc, ft, out, out_bias, stats, stop_flag, workspace_i32, offset, checks, known_check, known_claimable,
+        board,
+        state,
+        ply,
+        alpha,
+        beta,
+        workspace_u16,
+        workspace_u64,
+        acc,
+        ft,
+        out,
+        out_bias,
+        stats,
+        stop_flag,
+        workspace_i32,
+        offset,
+        checks,
+        known_check,
+        known_claimable,
         see_margin,
     )
 
@@ -560,9 +797,11 @@ def _rfp_material_ok(board):
         return False
     for color in range(2):
         base = 6 * color
-        if (board[base + 4] == 0
-                and pop_count(board[base + 3]) <= 1
-                and pop_count(board[base + 1] | board[base + 2]) <= 1):
+        if (
+            board[base + 4] == 0
+            and pop_count(board[base + 3]) <= 1
+            and pop_count(board[base + 1] | board[base + 2]) <= 1
+        ):
             return False
     return True
 
@@ -585,9 +824,31 @@ N_EXIT = 12
 
 
 @njit(nogil=True, cache=True, _nrt=USE_NRT)
-def _negamax_iterative(board, state, depth, ply, alpha, beta,
-             workspace_u16, workspace_u64, acc, ft, out,
-             out_bias, tt, stats, stop_flag, workspace_i32, offset, checks, allow_null, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_config=FUTILITY_CONFIG):
+def _negamax_iterative(
+    board,
+    state,
+    depth,
+    ply,
+    alpha,
+    beta,
+    workspace_u16,
+    workspace_u64,
+    acc,
+    ft,
+    out,
+    out_bias,
+    tt,
+    stats,
+    stop_flag,
+    workspace_i32,
+    offset,
+    checks,
+    allow_null,
+    see_margin=SEE_PRUNING_MARGIN,
+    rfp_margin=RFP_MARGIN,
+    rfp_max_depth=RFP_MAX_DEPTH,
+    futility_config=FUTILITY_CONFIG,
+):
     """Explicit continuation stack. Frame index differs from board ply at NMP verification."""
     frame = 0
     phase = N_ENTER
@@ -614,7 +875,9 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
     legal = 0
     old_side = 0
     old_ep = 0
-    child_depth = child_ply = child_alpha = child_beta = child_checks = child_allow_null = resume = 0
+    child_depth = child_ply = child_alpha = child_beta = child_checks = child_allow_null = (
+        resume
+    ) = 0
     while True:
         if phase == N_ENTER:
             if stats[NODE_LIMIT] and stats[NODES] + stats[QNODES] >= stats[NODE_LIMIT]:
@@ -635,21 +898,47 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
             check = in_check(state[SIDE], board, board[BOTH_OCC])
             automatic, claimable = _draw_info(board, state, workspace_u64, offset, ply, checks)
             if automatic:
-                if check and not _has_legal_move(board, state, ply,
-                                                 workspace_u16, workspace_i32, workspace_u64):
+                if check and not _has_legal_move(
+                    board, state, ply, workspace_u16, workspace_i32, workspace_u64
+                ):
                     result = -MATE_SCORE + ply
                     phase = N_EXIT
                     continue
                 result = 0
                 phase = N_EXIT
                 continue
-            if claimable and check and not _has_legal_move(
-                    board, state, ply, workspace_u16, workspace_i32, workspace_u64):
+            if (
+                claimable
+                and check
+                and not _has_legal_move(
+                    board, state, ply, workspace_u16, workspace_i32, workspace_u64
+                )
+            ):
                 result = -MATE_SCORE + ply
                 phase = N_EXIT
                 continue
             if depth <= 0:
-                result = _quiescence(board, state, ply, alpha, beta, workspace_u16, workspace_u64, acc, ft, out, out_bias, stats, stop_flag, workspace_i32, offset, checks, int(check), bool(claimable), see_margin)
+                result = _quiescence(
+                    board,
+                    state,
+                    ply,
+                    alpha,
+                    beta,
+                    workspace_u16,
+                    workspace_u64,
+                    acc,
+                    ft,
+                    out,
+                    out_bias,
+                    stats,
+                    stop_flag,
+                    workspace_i32,
+                    offset,
+                    checks,
+                    int(check),
+                    bool(claimable),
+                    see_margin,
+                )
                 phase = N_EXIT
                 continue
 
@@ -668,7 +957,8 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
             # TT can provide both a cutoff and a move to search first.
             stats[TT_PROBES] += 1
             found, cutoff, tt_score, tt_move, stored_depth, flag = probe_tt(
-                tt, workspace_u64[HASH_KEY_OFFSET], depth, alpha, beta, ply)
+                tt, workspace_u64[HASH_KEY_OFFSET], depth, alpha, beta, ply
+            )
             if found:
                 stats[TT_HITS] += 1
             if cutoff and not claimable:
@@ -681,10 +971,17 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
             # A null-window fail-high is a heuristic bound, not an exact evaluation.
             static_eval_known = False
             static_eval = 0
-            if ((checks & CHECK_RFP) and allow_null and ply > 0 and not check
-                    and not claimable and 1 <= depth <= rfp_max_depth
-                    and beta - alpha == 1 and state[HALFMOVE] < 100 - depth
-                    and -MATE_SCORE + MAX_PLY < alpha <= beta < MATE_SCORE - MAX_PLY):
+            if (
+                (checks & CHECK_RFP)
+                and allow_null
+                and ply > 0
+                and not check
+                and not claimable
+                and 1 <= depth <= rfp_max_depth
+                and beta - alpha == 1
+                and state[HALFMOVE] < 100 - depth
+                and -MATE_SCORE + MAX_PLY < alpha <= beta < MATE_SCORE - MAX_PLY
+            ):
                 if _rfp_material_ok(board):
                     stats[RFP_ATTEMPTS] += 1
                     static_eval = evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
@@ -692,8 +989,9 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                     static_eval_known = True
                     if static_eval - rfp_margin * depth >= beta:
                         # Stalemate is a draw, even when the static score is high.
-                        if not _has_legal_move(board, state, ply,
-                                               workspace_u16, workspace_i32, workspace_u64):
+                        if not _has_legal_move(
+                            board, state, ply, workspace_u16, workspace_i32, workspace_u64
+                        ):
                             stats[RFP_STALEMATES] += 1
                             result = 0
                             phase = N_EXIT
@@ -710,15 +1008,22 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
             # - Pawn-only/very sparse material is excluded for zugzwang safety.
             # - The pass is NOT a game move: no halfmove increment, no repetition
             #   claims in the synthetic subtree, and no NNUE feature updates.
-            if ((checks & CHECK_NMP) and allow_null and not check and not claimable
-                    and depth >= NMP_MIN_DEPTH and beta - alpha == 1
-                    and -MATE_SCORE + MAX_PLY < beta < MATE_SCORE - MAX_PLY):
+            if (
+                (checks & CHECK_NMP)
+                and allow_null
+                and not check
+                and not claimable
+                and depth >= NMP_MIN_DEPTH
+                and beta - alpha == 1
+                and -MATE_SCORE + MAX_PLY < beta < MATE_SCORE - MAX_PLY
+            ):
                 side = state[SIDE]
                 own = side * 6
                 # A minimum of two non-pawn board (excluding king) is deliberately
                 # conservative. K+P or K+R+P endings may contain zugzwang.
-                nonpawn = pop_count(board[own + 1] | board[own + 2] |
-                                    board[own + 3] | board[own + 4])
+                nonpawn = pop_count(
+                    board[own + 1] | board[own + 2] | board[own + 3] | board[own + 4]
+                )
                 # Conservative zugzwang guard (V7.2): if EITHER side has no
                 # queen and at most one rook and one minor piece, skip NMP.
                 # This catches zugzwang.005 (K+R+N+pawns on each side), but is
@@ -748,14 +1053,21 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                         old_key = workspace_u64[HASH_KEY_OFFSET]
                         state[SIDE] = 1 - old_side
                         state[EN_PASSANT] = -1
-                        workspace_u64[HASH_KEY_OFFSET] = null_move_hash(board, old_key, old_side, old_ep)
-                        workspace_u64[HASHES_OFFSET + offset + ply + 1] = workspace_u64[HASH_KEY_OFFSET]
+                        workspace_u64[HASH_KEY_OFFSET] = null_move_hash(
+                            board, old_key, old_side, old_ep
+                        )
+                        workspace_u64[HASHES_OFFSET + offset + ply + 1] = workspace_u64[
+                            HASH_KEY_OFFSET
+                        ]
                         for c in range(2):
                             for j in range(HIDDEN):
                                 acc[ply + 1, c, j] = acc[ply, c, j]
                         child_depth, child_ply = max(0, depth - 1 - NMP_REDUCTION), ply + 1
                         child_alpha, child_beta = -beta, -beta + 1
-                        child_checks, child_allow_null = checks & ~(CHECK_REPETITION | CHECK_RFP | CHECK_FP), False
+                        child_checks, child_allow_null = (
+                            checks & ~(CHECK_REPETITION | CHECK_RFP | CHECK_FP),
+                            False,
+                        )
                         resume = N_AFTER_NULL
                         phase = N_PUSH
                         continue
@@ -802,11 +1114,19 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
             # Keep at least one fully searched legal move; never prune evasions.
             fp_node = False
             fp_pruned_any = False
-            if ((checks & CHECK_FP) and allow_null and ply > 0 and not check
-                    and not claimable and 1 <= depth <= (futility_config & 3)
-                    and beta - alpha == 1 and alpha >= 0 and state[HALFMOVE] < 99 - depth
-                    and -MATE_SCORE + MAX_PLY < alpha <= beta < MATE_SCORE - MAX_PLY
-                    and _rfp_material_ok(board)):
+            if (
+                (checks & CHECK_FP)
+                and allow_null
+                and ply > 0
+                and not check
+                and not claimable
+                and 1 <= depth <= (futility_config & 3)
+                and beta - alpha == 1
+                and alpha >= 0
+                and state[HALFMOVE] < 99 - depth
+                and -MATE_SCORE + MAX_PLY < alpha <= beta < MATE_SCORE - MAX_PLY
+                and _rfp_material_ok(board)
+            ):
                 stats[FP_ATTEMPTS] += 1
                 if not static_eval_known:
                     static_eval = evaluate_accumulators(acc[ply], state[SIDE], out, out_bias)
@@ -829,28 +1149,37 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
             if i >= count:
                 phase = N_FINISH
                 continue
-            move = _next_move(workspace_u16, ply, i, count, board, state, tt_move, True, workspace_i32)
+            move = _next_move(
+                workspace_u16, ply, i, count, board, state, tt_move, True, workspace_i32
+            )
             quiet = not M.is_capture(move) and not M.is_promotion(move)
             legal = make_move_hashed(
-                board, state, move,
-                workspace_i32, workspace_u64, ply,
+                board,
+                state,
+                move,
+                workspace_i32,
+                workspace_u64,
+                ply,
             )
             if legal:
                 legal_count += 1
-                if (fp_node and legal_count > 1 and best > -MATE_SCORE + MAX_PLY
-                        and quiet
-                        and not M.is_castling(move)
-                        and int(move) != tt_move
-                        and int(move) != int(workspace_u16[KILLERS_OFFSET + ply * 2 + 0])
-                        and int(move) != int(workspace_u16[KILLERS_OFFSET + ply * 2 + 1])):
+                if (
+                    fp_node
+                    and legal_count > 1
+                    and best > -MATE_SCORE + MAX_PLY
+                    and quiet
+                    and not M.is_castling(move)
+                    and int(move) != tt_move
+                    and int(move) != int(workspace_u16[KILLERS_OFFSET + ply * 2 + 0])
+                    and int(move) != int(workspace_u16[KILLERS_OFFSET + ply * 2 + 1])
+                ):
                     stats[FP_ELIGIBLE] += 1
                     if in_check(state[SIDE], board, board[BOTH_OCC]):
                         stats[FP_CHECK_EXEMPT] += 1
                     else:
                         stats[FP_PRUNED] += 1
                         fp_pruned_any = True
-                        unmake_move_hashed(board, state, move,
-                                           workspace_i32, workspace_u64, ply)
+                        unmake_move_hashed(board, state, move, workspace_i32, workspace_u64, ply)
                         if stop_flag[0]:
                             result = 0
                             phase = N_EXIT
@@ -894,8 +1223,11 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                             stats[LMR_SKIPPED_CHECK] += 1
                         elif not quiet:
                             stats[LMR_SKIPPED_TACTICAL] += 1
-                        elif (int(move) == tt_move or int(move) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 0])
-                              or int(move) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 1])):
+                        elif (
+                            int(move) == tt_move
+                            or int(move) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 0])
+                            or int(move) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 1])
+                        ):
                             stats[LMR_SKIPPED_PRIORITY] += 1
                         else:
                             # Remaining exclusion in the original condition:
@@ -908,8 +1240,9 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                     # ordering give more confidence that a move is unpromising.
                     reduction = LMR_REDUCTION
                     if (checks & CHECK_LMR_DYNAMIC) != 0:
-                        if ((depth >= LMR_DEEP_DEPTH and legal_count >= LMR_DEEP_MOVES)
-                                or (depth >= 5 and legal_count >= LMR_DEEPER_LATE_MOVES)):
+                        if (depth >= LMR_DEEP_DEPTH and legal_count >= LMR_DEEP_MOVES) or (
+                            depth >= 5 and legal_count >= LMR_DEEPER_LATE_MOVES
+                        ):
                             reduction = 2
                     # Leave at least one ply for the reduced child search.
                     reduction = min(reduction, depth - 2)
@@ -980,8 +1313,12 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                 workspace_u16[QUIET_OFFSET + ply * MAX_MOVES + quiet_count] = move
                 quiet_count += 1
             unmake_move_hashed(
-                board, state, move,
-                workspace_i32, workspace_u64, ply,
+                board,
+                state,
+                move,
+                workspace_i32,
+                workspace_u64,
+                ply,
             )
             if stop_flag[0]:
                 result = 0
@@ -994,13 +1331,25 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                 # Count existing move-ordering categories BEFORE updating killers/history.
                 if quiet:
                     stats[QUIET_BETA_CUTOFFS] += 1
-                    if int(move) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 0]) or int(move) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 1]):
+                    if int(move) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 0]) or int(
+                        move
+                    ) == int(workspace_u16[KILLERS_OFFSET + ply * 2 + 1]):
                         stats[KILLER_BETA_CUTOFFS] += 1
-                    elif workspace_i32[HISTORY_OFFSET + (state[SIDE]) * 4096 + (M.move_source(move)) * 64 + (M.move_target(move))] > 0:
+                    elif (
+                        workspace_i32[
+                            HISTORY_OFFSET
+                            + (state[SIDE]) * 4096
+                            + (M.move_source(move)) * 64
+                            + (M.move_target(move))
+                        ]
+                        > 0
+                    ):
                         stats[HISTORY_BETA_CUTOFFS] += 1
                     # Retain two most recent distinct quiet cutoff moves for this ply.
                     if int(workspace_u16[KILLERS_OFFSET + ply * 2 + 0]) != int(move):
-                        workspace_u16[KILLERS_OFFSET + ply * 2 + 1] = workspace_u16[KILLERS_OFFSET + ply * 2 + 0]
+                        workspace_u16[KILLERS_OFFSET + ply * 2 + 1] = workspace_u16[
+                            KILLERS_OFFSET + ply * 2 + 0
+                        ]
                         workspace_u16[KILLERS_OFFSET + ply * 2 + 0] = move
                     # Depth-squared bonus: deeper cutoffs carry more information.
                     # Saturate to keep ordering priority below the killer scores.
@@ -1008,7 +1357,9 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                     to = M.move_target(move)
                     side = state[SIDE]
                     workspace_i32[HISTORY_OFFSET + (side) * 4096 + (fr) * 64 + (to)] = min(
-                        HISTORY_MAX, workspace_i32[HISTORY_OFFSET + (side) * 4096 + (fr) * 64 + (to)] + depth * depth
+                        HISTORY_MAX,
+                        workspace_i32[HISTORY_OFFSET + (side) * 4096 + (fr) * 64 + (to)]
+                        + depth * depth,
                     )
                     # Penalize previously searched quiet moves which failed to
                     # trigger this cutoff. Signed history distinguishes failures.
@@ -1017,9 +1368,14 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                         failed = workspace_u16[QUIET_OFFSET + ply * MAX_MOVES + j]
                         failed_fr = M.move_source(failed)
                         failed_to = M.move_target(failed)
-                        workspace_i32[HISTORY_OFFSET + (side) * 4096 + (failed_fr) * 64 + (failed_to)] = max(
+                        workspace_i32[
+                            HISTORY_OFFSET + (side) * 4096 + (failed_fr) * 64 + (failed_to)
+                        ] = max(
                             -HISTORY_MAX,
-                            workspace_i32[HISTORY_OFFSET + (side) * 4096 + (failed_fr) * 64 + (failed_to)] - malus,
+                            workspace_i32[
+                                HISTORY_OFFSET + (side) * 4096 + (failed_fr) * 64 + (failed_to)
+                            ]
+                            - malus,
                         )
                 phase = N_FINISH
                 continue
@@ -1036,11 +1392,7 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
                 result = alpha_orig
                 phase = N_EXIT
                 continue
-            bound = (
-                TT_UPPER if best <= alpha_orig
-                else TT_LOWER if best >= beta
-                else TT_EXACT
-            )
+            bound = TT_UPPER if best <= alpha_orig else TT_LOWER if best >= beta else TT_EXACT
             if not claimable:
                 store_tt(tt, workspace_u64[HASH_KEY_OFFSET], depth, best, bound, best_move, ply)
             result = best
@@ -1120,16 +1472,40 @@ def _negamax_iterative(board, state, depth, ply, alpha, beta,
 
 _negamax = _negamax_iterative
 
+
 # -----------------------------------------------------------------------------
 # Root search: returns both best move and evaluation
 # -----------------------------------------------------------------------------
 @njit(nogil=True, cache=True, _nrt=USE_NRT)
-def _root(board, state, depth, alpha, beta, workspace_u16, workspace_u64, acc, ft, out, out_bias, tt, stats, stop_flag, workspace_i32, offset, checks, see_margin=SEE_PRUNING_MARGIN, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, futility_config=FUTILITY_CONFIG):
+def _root(
+    board,
+    state,
+    depth,
+    alpha,
+    beta,
+    workspace_u16,
+    workspace_u64,
+    acc,
+    ft,
+    out,
+    out_bias,
+    tt,
+    stats,
+    stop_flag,
+    workspace_i32,
+    offset,
+    checks,
+    see_margin=SEE_PRUNING_MARGIN,
+    rfp_margin=RFP_MARGIN,
+    rfp_max_depth=RFP_MAX_DEPTH,
+    futility_config=FUTILITY_CONFIG,
+):
     # Search supplies reusable buffers.
     automatic, claimable = _draw_info(board, state, workspace_u64, offset, 0, checks)
     if automatic:
         if in_check(state[SIDE], board, board[BOTH_OCC]) and not _has_legal_move(
-                board, state, 0, workspace_u16, workspace_i32, workspace_u64):
+            board, state, 0, workspace_u16, workspace_i32, workspace_u64
+        ):
             return 0, -MATE_SCORE
         return 0, 0
     count = generate_moves(board, state, workspace_u16, MOVES_OFFSET + 0 * MAX_MOVES)
@@ -1142,42 +1518,103 @@ def _root(board, state, depth, alpha, beta, workspace_u16, workspace_u64, acc, f
     legal_count = 0
     for i in range(count):
         move = _next_move(workspace_u16, 0, i, count, board, state, tt_move, True, workspace_i32)
-        legal = make_move_hashed(board, state, move,
-                                 workspace_i32, workspace_u64, 0)
+        legal = make_move_hashed(board, state, move, workspace_i32, workspace_u64, 0)
         if legal:
             legal_count += 1
             _advance_nnue(acc, 0, ft, board, state, move, workspace_i32)
             workspace_u64[HASHES_OFFSET + offset + 1] = workspace_u64[HASH_KEY_OFFSET]
             if legal_count == 1:
-                score = -_negamax(board, state, depth - 1, 1,
-                                  -beta, -alpha, workspace_u16, workspace_u64, acc, ft, out, out_bias, tt, stats, stop_flag, workspace_i32, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config)
+                score = -_negamax(
+                    board,
+                    state,
+                    depth - 1,
+                    1,
+                    -beta,
+                    -alpha,
+                    workspace_u16,
+                    workspace_u64,
+                    acc,
+                    ft,
+                    out,
+                    out_bias,
+                    tt,
+                    stats,
+                    stop_flag,
+                    workspace_i32,
+                    offset,
+                    checks,
+                    True,
+                    see_margin,
+                    rfp_margin,
+                    rfp_max_depth,
+                    futility_config,
+                )
             else:
                 stats[PVS_NULL_WINDOW_SEARCHES] += 1
-                score = -_negamax(board, state, depth - 1, 1,
-                                  -alpha - 1, -alpha, workspace_u16, workspace_u64, acc, ft, out, out_bias, tt, stats, stop_flag, workspace_i32, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config)
+                score = -_negamax(
+                    board,
+                    state,
+                    depth - 1,
+                    1,
+                    -alpha - 1,
+                    -alpha,
+                    workspace_u16,
+                    workspace_u64,
+                    acc,
+                    ft,
+                    out,
+                    out_bias,
+                    tt,
+                    stats,
+                    stop_flag,
+                    workspace_i32,
+                    offset,
+                    checks,
+                    True,
+                    see_margin,
+                    rfp_margin,
+                    rfp_max_depth,
+                    futility_config,
+                )
                 if not stop_flag[0] and alpha < score < beta:
                     stats[PVS_RESEARCHES] += 1
-                    score = -_negamax(board, state, depth - 1, 1,
-                                      -beta, -alpha, workspace_u16, workspace_u64, acc, ft, out, out_bias, tt, stats, stop_flag, workspace_i32, offset, checks, True, see_margin, rfp_margin, rfp_max_depth, futility_config)
+                    score = -_negamax(
+                        board,
+                        state,
+                        depth - 1,
+                        1,
+                        -beta,
+                        -alpha,
+                        workspace_u16,
+                        workspace_u64,
+                        acc,
+                        ft,
+                        out,
+                        out_bias,
+                        tt,
+                        stats,
+                        stop_flag,
+                        workspace_i32,
+                        offset,
+                        checks,
+                        True,
+                        see_margin,
+                        rfp_margin,
+                        rfp_max_depth,
+                        futility_config,
+                    )
             if score > best:
                 best, best_move = score, int(move)
             if score > alpha:
                 alpha = score
-        unmake_move_hashed(board, state, move,
-                           workspace_i32, workspace_u64, 0)
+        unmake_move_hashed(board, state, move, workspace_i32, workspace_u64, 0)
         if stop_flag[0]:
             return 0, 0
         if legal and alpha >= beta:
             break  # Root fail-high: retry with a wider window.
     if legal_count == 0:
-        return 0, (
-            -MATE_SCORE if in_check(state[SIDE], board, board[BOTH_OCC]) else 0
-        )
-    bound = (
-        TT_UPPER if best <= alpha_orig
-        else TT_LOWER if best >= beta
-        else TT_EXACT
-    )
+        return 0, (-MATE_SCORE if in_check(state[SIDE], board, board[BOTH_OCC]) else 0)
+    bound = TT_UPPER if best <= alpha_orig else TT_LOWER if best >= beta else TT_EXACT
     if not claimable:
         store_tt(tt, workspace_u64[HASH_KEY_OFFSET], depth, best, bound, best_move, 0)
     return best_move, best
@@ -1219,12 +1656,38 @@ class SearchContext:
         self.workspace_i32[HISTORY_OFFSET:WORKSPACE_SIZE].fill(0)
 
 
-def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
-           stop_flag=None, on_depth=None, position_history=None,
-           check_material=True, check_repetition=True, check_stalemate=True,
-           use_delta=True, use_nmp=True, use_lmr=True, dynamic_lmr=False, use_see_pruning=True, see_margin=SEE_PRUNING_MARGIN,
-           use_rfp=True, rfp_margin=RFP_MARGIN, rfp_max_depth=RFP_MAX_DEPTH, use_futility=True, futility_margin=FUTILITY_MARGIN, futility_max_depth=FUTILITY_MAX_DEPTH,
-           *, nnue_weights=None, transposition_table=None, search_context=None, node_limit=None, time_manager=None, collect_pv=False):
+def search(
+    fen=START_FEN,
+    net_path=None,
+    max_depth=4,
+    tt_mb=32,
+    verbose=True,
+    stop_flag=None,
+    on_depth=None,
+    position_history=None,
+    check_material=True,
+    check_repetition=True,
+    check_stalemate=True,
+    use_delta=True,
+    use_nmp=True,
+    use_lmr=True,
+    dynamic_lmr=False,
+    use_see_pruning=True,
+    see_margin=SEE_PRUNING_MARGIN,
+    use_rfp=True,
+    rfp_margin=RFP_MARGIN,
+    rfp_max_depth=RFP_MAX_DEPTH,
+    use_futility=True,
+    futility_margin=FUTILITY_MARGIN,
+    futility_max_depth=FUTILITY_MAX_DEPTH,
+    *,
+    nnue_weights=None,
+    transposition_table=None,
+    search_context=None,
+    node_limit=None,
+    time_manager=None,
+    collect_pv=False,
+):
     """Fixed-depth iterative deepening. Score is STM centipawns, unless mate.
 
     node_limit counts NODES + QNODES, matching SearchStats.total_nodes.
@@ -1260,16 +1723,18 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
             raise ValueError("node_limit must be a positive integer") from exc
         if not 1 <= node_limit <= np.iinfo(np.int64).max:
             raise ValueError("node_limit must be in [1, 2**63 - 1]")
-    checks = ((CHECK_MATERIAL if check_material else 0)
-              | (CHECK_REPETITION if check_repetition else 0)
-              | (CHECK_STALEMATE if check_stalemate else 0)
-              | (CHECK_DELTA if use_delta else 0)
-              | (CHECK_SEE if use_see_pruning else 0)
-              | (CHECK_RFP if use_rfp else 0)
-              | (CHECK_FP if use_futility else 0)
-              | (CHECK_NMP if use_nmp else 0)
-              | (CHECK_LMR if use_lmr else 0)
-              | (CHECK_LMR_DYNAMIC if use_lmr and dynamic_lmr else 0))
+    checks = (
+        (CHECK_MATERIAL if check_material else 0)
+        | (CHECK_REPETITION if check_repetition else 0)
+        | (CHECK_STALEMATE if check_stalemate else 0)
+        | (CHECK_DELTA if use_delta else 0)
+        | (CHECK_SEE if use_see_pruning else 0)
+        | (CHECK_RFP if use_rfp else 0)
+        | (CHECK_FP if use_futility else 0)
+        | (CHECK_NMP if use_nmp else 0)
+        | (CHECK_LMR if use_lmr else 0)
+        | (CHECK_LMR_DYNAMIC if use_lmr and dynamic_lmr else 0)
+    )
     if not -100000 <= see_margin <= 0 or int(see_margin) != see_margin:
         raise ValueError("see_margin must be an integer between -100000 and 0")
     see_margin = int(see_margin)
@@ -1315,14 +1780,14 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         prior = np.asarray(position_history, dtype=np.uint64).reshape(-1)
         if len(prior) and prior[-1] == root_key:
             prior = prior[:-1]
-        prior = prior[-int(state[HALFMOVE]):] if state[HALFMOVE] else prior[:0]
+        prior = prior[-int(state[HALFMOVE]) :] if state[HALFMOVE] else prior[:0]
     offset = len(prior)
     required = HASHES_OFFSET + offset + MAX_PLY + 1
     if context.workspace_u64.size < required:
         context.workspace_u64 = np.empty(required, dtype=np.uint64)
     workspace_u64 = context.workspace_u64
     workspace_u64[HASHES_OFFSET:required].fill(0)
-    workspace_u64[HASHES_OFFSET:HASHES_OFFSET + offset] = prior
+    workspace_u64[HASHES_OFFSET : HASHES_OFFSET + offset] = prior
     workspace_u64[HASH_KEY_OFFSET] = root_key
     workspace_u64[HASHES_OFFSET + offset] = root_key
     acc = context.acc
@@ -1358,8 +1823,9 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
                 break
         if stop_flag[0] or (node_limit is not None and stats[NODES] + stats[QNODES] >= node_limit):
             break
-        iteration_started = (time_manager.elapsed()
-                             if time_manager is not None and time_manager.adaptive else None)
+        iteration_started = (
+            time_manager.elapsed() if time_manager is not None and time_manager.adaptive else None
+        )
         new_generation(tt)
         # A full window at depth 1, then a narrow window around the last
         # completed score. Never center a window on a mate score.
@@ -1385,8 +1851,27 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
                 break
             stats[ASPIRATION_ROOT_SEARCHES] += 1
             mv, score = _root(
-                board, state, depth, alpha, beta, workspace_u16, workspace_u64, acc, ft, out, out_bias, tt, stats,
-                stop_flag, workspace_i32, offset, checks, see_margin, rfp_margin, rfp_max_depth, futility_config,
+                board,
+                state,
+                depth,
+                alpha,
+                beta,
+                workspace_u16,
+                workspace_u64,
+                acc,
+                ft,
+                out,
+                out_bias,
+                tt,
+                stats,
+                stop_flag,
+                workspace_i32,
+                offset,
+                checks,
+                see_margin,
+                rfp_margin,
+                rfp_max_depth,
+                futility_config,
             )
             if time_manager is not None and time_manager.should_stop_hard():
                 stop_flag[0] = 1
@@ -1430,7 +1915,9 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
         if on_depth is not None:
             on_depth(result.copy())
         if iteration_started is not None:
-            time_manager.record_iteration(int(mv), int(score), time_manager.elapsed() - iteration_started)
+            time_manager.record_iteration(
+                int(mv), int(score), time_manager.elapsed() - iteration_started
+            )
         if mv == 0 or abs(score) >= MATE_SCORE - MAX_PLY:
             break
     if node_limit is not None or time_manager is not None:
@@ -1447,8 +1934,7 @@ def search(fen=START_FEN, net_path=None, max_depth=4, tt_mb=32, verbose=True,
                     break
         elapsed = perf_counter() - t0
         snapshot = get_stats(stats, result["depth"], elapsed)
-        result.update(nodes=snapshot.nodes, qnodes=snapshot.qnodes,
-                      time=elapsed, stats=snapshot)
+        result.update(nodes=snapshot.nodes, qnodes=snapshot.qnodes, time=elapsed, stats=snapshot)
     return result
 
 
@@ -1459,12 +1945,26 @@ if __name__ == "__main__":
     parser.add_argument("--nodes", type=int, default=None)
     parser.add_argument("--net", default=None)
     parser.add_argument("--tt-mb", type=float, default=32)
-    parser.add_argument("--no-material", action="store_true", help="PROFILE ONLY: skip dead-position detection")
-    parser.add_argument("--no-repetition", action="store_true", help="PROFILE ONLY: skip repetition detection")
-    parser.add_argument("--no-stalemate", action="store_true", help="PROFILE ONLY: skip quiescence stand-pat stalemate guard")
-    parser.add_argument("--no-delta", action="store_true", help="Disable experimental quiescence delta pruning")
-    parser.add_argument("--see-margin", type=int, default=SEE_PRUNING_MARGIN, help="SEE pruning threshold in cp")
-    parser.add_argument("--no-see-pruning", action="store_true", help="Disable quiescence SEE pruning")
+    parser.add_argument(
+        "--no-material", action="store_true", help="PROFILE ONLY: skip dead-position detection"
+    )
+    parser.add_argument(
+        "--no-repetition", action="store_true", help="PROFILE ONLY: skip repetition detection"
+    )
+    parser.add_argument(
+        "--no-stalemate",
+        action="store_true",
+        help="PROFILE ONLY: skip quiescence stand-pat stalemate guard",
+    )
+    parser.add_argument(
+        "--no-delta", action="store_true", help="Disable experimental quiescence delta pruning"
+    )
+    parser.add_argument(
+        "--see-margin", type=int, default=SEE_PRUNING_MARGIN, help="SEE pruning threshold in cp"
+    )
+    parser.add_argument(
+        "--no-see-pruning", action="store_true", help="Disable quiescence SEE pruning"
+    )
     parser.add_argument("--no-futility", action="store_true")
     parser.add_argument("--futility-margin", type=int, default=FUTILITY_MARGIN)
     parser.add_argument("--futility-max-depth", type=int, default=FUTILITY_MAX_DEPTH)
@@ -1473,16 +1973,34 @@ if __name__ == "__main__":
     parser.add_argument("--rfp-max-depth", type=int, default=RFP_MAX_DEPTH)
     parser.add_argument("--no-nmp", action="store_true", help="Disable null move pruning")
     parser.add_argument("--no-lmr", action="store_true", help="Disable late move reductions")
-    parser.add_argument("--static-lmr", action="store_true", help="Use original V8 fixed 1-ply LMR (default)")
-    parser.add_argument("--dynamic-lmr", action="store_true", help="Opt into experimental dynamic LMR")
+    parser.add_argument(
+        "--static-lmr", action="store_true", help="Use original V8 fixed 1-ply LMR (default)"
+    )
+    parser.add_argument(
+        "--dynamic-lmr", action="store_true", help="Opt into experimental dynamic LMR"
+    )
     args = parser.parse_args()
-    print(search(args.fen, args.net, args.depth, args.tt_mb,
-                 node_limit=args.nodes,
-                 check_material=not args.no_material,
-                 check_repetition=not args.no_repetition,
-                 check_stalemate=not args.no_stalemate,
-                 use_delta=not args.no_delta, use_nmp=not args.no_nmp,
-                 use_see_pruning=not args.no_see_pruning, see_margin=args.see_margin,
-                 use_futility=not args.no_futility, futility_margin=args.futility_margin, futility_max_depth=args.futility_max_depth,
-                 use_rfp=not args.no_rfp, rfp_margin=args.rfp_margin, rfp_max_depth=args.rfp_max_depth,
-                 use_lmr=not args.no_lmr, dynamic_lmr=args.dynamic_lmr and not args.static_lmr))
+    print(
+        search(
+            args.fen,
+            args.net,
+            args.depth,
+            args.tt_mb,
+            node_limit=args.nodes,
+            check_material=not args.no_material,
+            check_repetition=not args.no_repetition,
+            check_stalemate=not args.no_stalemate,
+            use_delta=not args.no_delta,
+            use_nmp=not args.no_nmp,
+            use_see_pruning=not args.no_see_pruning,
+            see_margin=args.see_margin,
+            use_futility=not args.no_futility,
+            futility_margin=args.futility_margin,
+            futility_max_depth=args.futility_max_depth,
+            use_rfp=not args.no_rfp,
+            rfp_margin=args.rfp_margin,
+            rfp_max_depth=args.rfp_max_depth,
+            use_lmr=not args.no_lmr,
+            dynamic_lmr=args.dynamic_lmr and not args.static_lmr,
+        )
+    )
