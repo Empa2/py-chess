@@ -257,28 +257,34 @@ def _order_score(
 def _next_move(
     workspace_u16, ply, first, count, pieces, state, tt_move, use_killers, workspace_i32
 ):
-    """Preserve selection order with hoisted invariants
-    and shared move decoding.
+    """Preserve selection order with hoisted invariants,
+    shared move decoding and unsigned workspace indexing.
     """
 
     move_base = MOVES_OFFSET + ply * MAX_MOVES
     see_base = SEE_OFFSET + ply * MAX_MOVES
 
+    # V18c.4: Workspace indices are always non-negative.
+    move_first = np.uint64(move_base + first)
+    see_first = np.uint64(see_base + first)
+
     # Preserve the existing TT-move fast path.
     if use_killers and first == 0 and tt_move != 0:
         for j in range(first, count):
-            if int(workspace_u16[move_base + j]) == tt_move:
-                tmp = workspace_u16[move_base + first]
+            move_index = np.uint64(move_base + j)
 
-                workspace_u16[move_base + first] = workspace_u16[move_base + j]
-                workspace_u16[move_base + j] = tmp
+            if int(workspace_u16[move_index]) == tt_move:
+                see_index = np.uint64(see_base + j)
 
-                cached = workspace_i32[see_base + first]
+                tmp = workspace_u16[move_first]
+                workspace_u16[move_first] = workspace_u16[move_index]
+                workspace_u16[move_index] = tmp
 
-                workspace_i32[see_base + first] = workspace_i32[see_base + j]
-                workspace_i32[see_base + j] = cached
+                cached = workspace_i32[see_first]
+                workspace_i32[see_first] = workspace_i32[see_index]
+                workspace_i32[see_index] = cached
 
-                return workspace_u16[move_base + first]
+                return workspace_u16[move_first]
 
     # Hoist values that remain invariant during this call.
     history_base = 0
@@ -297,7 +303,8 @@ def _next_move(
     best_score = -999999
 
     for j in range(first, count):
-        move = workspace_u16[move_base + j]
+        move_index = np.uint64(move_base + j)
+        move = workspace_u16[move_index]
 
         # V18c.3: Decode move properties once per candidate.
         is_capture = M.is_capture(move)
@@ -306,11 +313,12 @@ def _next_move(
         exchange = 0
 
         if use_killers and int(move) != tt_move and is_capture:
-            exchange = workspace_i32[see_base + j]
+            see_index = np.uint64(see_base + j)
+            exchange = workspace_i32[see_index]
 
             if exchange == SEE_UNCOMPUTED:
                 exchange = see(pieces, state, move)
-                workspace_i32[see_base + j] = exchange
+                workspace_i32[see_index] = exchange
 
         score = _order_score(
             pieces,
@@ -329,15 +337,18 @@ def _next_move(
         if score > best_score:
             best, best_score = j, score
 
-    tmp = workspace_u16[move_base + first]
-    workspace_u16[move_base + first] = workspace_u16[move_base + best]
-    workspace_u16[move_base + best] = tmp
+    move_best = np.uint64(move_base + best)
+    see_best = np.uint64(see_base + best)
 
-    cached = workspace_i32[see_base + first]
-    workspace_i32[see_base + first] = workspace_i32[see_base + best]
-    workspace_i32[see_base + best] = cached
+    tmp = workspace_u16[move_first]
+    workspace_u16[move_first] = workspace_u16[move_best]
+    workspace_u16[move_best] = tmp
 
-    return workspace_u16[move_base + first]
+    cached = workspace_i32[see_first]
+    workspace_i32[see_first] = workspace_i32[see_best]
+    workspace_i32[see_best] = cached
+
+    return workspace_u16[move_first]
 
 
 @njit(inline="always")
