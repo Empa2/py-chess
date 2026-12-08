@@ -111,6 +111,7 @@ from .tt import (
     TT_UPPER,
     create_tt,
     new_generation,
+    prefetch_tt,
     prepare_tt_for_search,
     probe_tt,
     store_tt,
@@ -1220,6 +1221,12 @@ def _negamax_iterative(
                         i += 1
                         continue
                 stats[LEGAL_MOVES_SEARCHED] += 1
+
+                # V18d.3b: Prefetch the child's TT bucket
+                # before updating its NNUE accumulator.
+                if depth > 1:
+                    prefetch_tt(tt, workspace_u64[HASH_KEY_OFFSET])
+
                 _advance_nnue(acc, ply, ft, board, state, move, workspace_i32)
                 workspace_u64[HASHES_OFFSET + offset + ply + 1] = workspace_u64[HASH_KEY_OFFSET]
                 if legal_count == 1:

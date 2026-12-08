@@ -4,6 +4,7 @@ import numpy as np
 from numba import njit
 
 from .config import USE_NRT
+from .prefetch import prefetch_read
 
 # Bound semantics (as seen by the side to move):
 TT_EXACT = 0
@@ -93,6 +94,19 @@ def score_from_tt(score, ply):
 def _bucket(tt, key):
     # Power-of-two number of buckets. Convert before masking for Numba typing.
     return int(key & np.uint64(tt[0].shape[0] - 1))
+
+
+@njit(inline="always")
+def prefetch_tt(tt, key):
+    """Prefetch the aligned 64-byte bucket for a position."""
+
+    bucket = key & np.uint64(tt[0].shape[0] - 1)
+
+    byte_offset = bucket << 6
+
+    address = np.uintp(tt[0].ctypes.data + byte_offset)
+
+    prefetch_read(address)
 
 
 @njit(cache=True, inline="always")
