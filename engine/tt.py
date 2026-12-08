@@ -1,8 +1,11 @@
 """Aligned 16-byte structured transposition table; legacy bucket count preserved."""
 
 import numpy as np
-from numba import njit
+from llvmlite import ir
+from numba import njit, types
+from numba.extending import intrinsic
 
+from .bitboard import ctz32
 from .config import USE_NRT
 from .prefetch import prefetch_read
 
@@ -109,38 +112,114 @@ def prefetch_tt(tt, key):
     prefetch_read(address)
 
 
+@intrinsic
+def _tt_key_mask(typingctx, address, key):
+    """Compare four TT keys using two 256-bit vector loads.
+
+    Return a four-bit mask containing matching keys.
+    Entry validity is checked separately.
+    """
+
+    if address != types.uintp or key != types.uint64:
+        return None
+
+    signature = types.uint32(address, key)
+
+    def codegen(context, builder, sig, args):
+        address, key = args
+
+        i32 = ir.IntType(32)
+        i64 = ir.IntType(64)
+        i4 = ir.IntType(4)
+
+        vector_type = ir.VectorType(i64, 4)
+
+        # First 32 bytes: ways 0 and 1.
+        ptr_01 = builder.inttoptr(address, vector_type.as_pointer())
+
+        # Second 32 bytes: ways 2 and 3.
+        address_23 = builder.add(address, ir.Constant(address.type, 32))
+
+        ptr_23 = builder.inttoptr(address_23, vector_type.as_pointer())
+
+        bucket_01 = builder.load(ptr_01, align=32)
+        bucket_23 = builder.load(ptr_23, align=32)
+
+        # Broadcast the requested Zobrist key.
+        key_vector = ir.Constant(vector_type, ir.Undefined)
+
+        key_vector = builder.insert_element(key_vector, key, ir.Constant(i32, 0))
+
+        key_vector = builder.shuffle_vector(
+            key_vector, key_vector, ir.Constant(ir.VectorType(i32, 4), [0, 0, 0, 0])
+        )
+
+        # Four 64-bit comparisons per vector.
+        cmp_01 = builder.icmp_unsigned("==", bucket_01, key_vector)
+
+        cmp_23 = builder.icmp_unsigned("==", bucket_23, key_vector)
+
+        # Convert <4 x i1> comparison results into integer masks.
+        mask_01 = builder.zext(builder.bitcast(cmp_01, i4), i32)
+
+        mask_23 = builder.zext(builder.bitcast(cmp_23, i4), i32)
+
+        # Only lanes 0 and 2 contain Zobrist keys.
+        # Lanes 1 and 3 contain metadata and must be ignored.
+        way_0 = builder.and_(mask_01, ir.Constant(i32, 1))
+
+        way_1 = builder.and_(builder.lshr(mask_01, ir.Constant(i32, 1)), ir.Constant(i32, 2))
+
+        way_2 = builder.shl(builder.and_(mask_23, ir.Constant(i32, 1)), ir.Constant(i32, 2))
+
+        way_3 = builder.shl(builder.and_(mask_23, ir.Constant(i32, 4)), ir.Constant(i32, 1))
+
+        return builder.or_(builder.or_(way_0, way_1), builder.or_(way_2, way_3))
+
+    return signature, codegen
+
+
 @njit(cache=True, inline="always")
 def probe_tt(tt, key, depth, alpha, beta, ply):
     """Return (found, cutoff, score, best_move, stored_depth, flag).
 
-    Even if insufficient depth or bound cannot be used for cutoff, return
-    found=True and best_move for move ordering. Never treat score as exact
-    unless cutoff=True (or inspect flag and stored_depth independently).
+    V18d.4c: SIMD key matching with CTZ selection.
+    Preserve first-valid-match semantics and TT cutoff rules.
     """
 
-    # V18d.2: Four contiguous entries per bucket.
-    base = _bucket(tt, key) << 2
+    bucket = key & np.uint64(tt[0].shape[0] - 1)
+
+    base = np.uint64(bucket << 2)
+    byte_offset = bucket << 6
+
+    address = np.uintp(tt[0].ctypes.data + byte_offset)
+
+    match_mask = _tt_key_mask(address, np.uint64(key))
+
     entries = tt[0].flat
 
-    for way in range(WAYS):
-        entry_index = np.uint64(base + way)
-        entry = entries[entry_index]
+    while match_mask != 0:
+        way = ctz32(match_mask)
+        entry = entries[base + np.uint64(way)]
 
-        # V18d.1: Key-first probing.
-        if entry["key"] == key and entry["depth"] >= 0:
-            stored_depth = int(entry["depth"])
+        # A matching key may belong to an invalidated entry.
+        stored_depth = int(entry["depth"])
+
+        if stored_depth >= 0:
             flag = int(entry["flag"])
             best_move = int(entry["move"])
-
             score = score_from_tt(int(entry["score"]), ply)
 
-            cutoff = stored_depth >= depth and (
-                flag == TT_EXACT
-                or (flag == TT_LOWER and score >= beta)
-                or (flag == TT_UPPER and score <= alpha)
+            cutoff = (stored_depth >= depth) & (
+                (flag == TT_EXACT)
+                | ((flag == TT_LOWER) & (score >= beta))
+                | ((flag == TT_UPPER) & (score <= alpha))
             )
 
-            return True, cutoff, score, best_move, stored_depth, flag
+            return (True, cutoff, score, best_move, stored_depth, flag)
+
+        # Remove the invalid match and examine the next candidate.
+        match_mask = np.uint32(match_mask & (match_mask - np.uint32(1)))
 
     return False, False, 0, 0, -1, -1
 
