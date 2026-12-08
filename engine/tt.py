@@ -103,16 +103,22 @@ def probe_tt(tt, key, depth, alpha, beta, ply):
     found=True and best_move for move ordering. Never treat score as exact
     unless cutoff=True (or inspect flag and stored_depth independently).
     """
-    bucket = _bucket(tt, key)
+
+    # V18d.2: Four contiguous entries per bucket.
+    base = _bucket(tt, key) << 2
+    entries = tt[0].flat
 
     for way in range(WAYS):
-        # V18d.1: Check the Zobrist key before entry validity.
-        if tt[0][bucket, way]["key"] == key and tt[0][bucket, way]["depth"] >= 0:
-            stored_depth = int(tt[0][bucket, way]["depth"])
-            flag = int(tt[0][bucket, way]["flag"])
-            best_move = int(tt[0][bucket, way]["move"])
+        entry_index = np.uint64(base + way)
+        entry = entries[entry_index]
 
-            score = score_from_tt(int(tt[0][bucket, way]["score"]), ply)
+        # V18d.1: Key-first probing.
+        if entry["key"] == key and entry["depth"] >= 0:
+            stored_depth = int(entry["depth"])
+            flag = int(entry["flag"])
+            best_move = int(entry["move"])
+
+            score = score_from_tt(int(entry["score"]), ply)
 
             cutoff = stored_depth >= depth and (
                 flag == TT_EXACT
