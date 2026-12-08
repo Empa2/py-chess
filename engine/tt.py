@@ -1,7 +1,10 @@
 """Aligned 16-byte structured transposition table; legacy bucket count preserved."""
+
 import numpy as np
 from numba import njit
+
 from .config import USE_NRT
+
 # Bound semantics (as seen by the side to move):
 TT_EXACT = 0
 TT_LOWER = 1  # fail-high: actual score >= stored score
@@ -16,40 +19,58 @@ ENTRIES = 0
 GENERATION = 1
 BYTES_PER_SLOT = 16
 
-ENTRY = np.dtype([('key', np.uint64), ('score', np.int16), ('move', np.uint16), ('depth', np.int16), ('flag', np.uint8), ('age', np.uint8)], align=True)
+ENTRY = np.dtype(
+    [
+        ("key", np.uint64),
+        ("score", np.int16),
+        ("move", np.uint16),
+        ("depth", np.int16),
+        ("flag", np.uint8),
+        ("age", np.uint8),
+    ],
+    align=True,
+)
 assert ENTRY.itemsize == 16
+
 
 def _allocate(buckets):
     raw = np.empty(buckets * 64 + 63, dtype=np.uint8)
     start = (-raw.ctypes.data) % 64
-    entries = raw[start:start + buckets * 64].view(ENTRY).reshape(buckets, WAYS)
+    entries = raw[start : start + buckets * 64].view(ENTRY).reshape(buckets, WAYS)
     entries[:] = np.zeros((), dtype=ENTRY)
-    entries['depth'].fill(-1)
+    entries["depth"].fill(-1)
     return entries, np.zeros(1, dtype=np.uint8)
+
 
 def create_tt(size_mb=64):
     if not np.isfinite(size_mb) or size_mb <= 0:
-        raise ValueError('size_mb must be a positive finite number')
+        raise ValueError("size_mb must be a positive finite number")
     max_buckets = max(1, int(size_mb * 1024 * 1024) // (WAYS * 18))
     return _allocate(1 << (max_buckets.bit_length() - 1))
 
+
 def clear_tt(tt):
-    tt[0]['depth'].fill(-1)
+    tt[0]["depth"].fill(-1)
     tt[1][0] = 0
 
+
 def prepare_tt_for_search(tt):
-    np.minimum(tt[0]['depth'], 0, out=tt[0]['depth'])
+    np.minimum(tt[0]["depth"], 0, out=tt[0]["depth"])
+
 
 def new_generation(tt):
     tt[1][0] = np.uint8((int(tt[1][0]) + 1) & 255)
 
+
 def tt_capacity(tt):
     return tt[0].size
+
 
 def tt_size_bytes(tt):
     return sum(a.nbytes for a in tt)
 
-@njit(inline='always')
+
+@njit(inline="always")
 def score_to_tt(score, ply):
     """Turn root-relative mate distance into position-relative mate score."""
     if score >= MATE_THRESHOLD:
@@ -59,7 +80,7 @@ def score_to_tt(score, ply):
     return score
 
 
-@njit(inline='always')
+@njit(inline="always")
 def score_from_tt(score, ply):
     if score >= MATE_THRESHOLD:
         return score - ply
@@ -68,7 +89,7 @@ def score_from_tt(score, ply):
     return score
 
 
-@njit(inline='always')
+@njit(inline="always")
 def _bucket(tt, key):
     # Power-of-two number of buckets. Convert before masking for Numba typing.
     return int(key & np.uint64(tt[0].shape[0] - 1))
@@ -83,18 +104,24 @@ def probe_tt(tt, key, depth, alpha, beta, ply):
     unless cutoff=True (or inspect flag and stored_depth independently).
     """
     bucket = _bucket(tt, key)
+
     for way in range(WAYS):
-        if tt[0][bucket, way]["depth"] >= 0 and tt[0][bucket, way]["key"] == key:
+        # V18d.1: Check the Zobrist key before entry validity.
+        if tt[0][bucket, way]["key"] == key and tt[0][bucket, way]["depth"] >= 0:
             stored_depth = int(tt[0][bucket, way]["depth"])
             flag = int(tt[0][bucket, way]["flag"])
             best_move = int(tt[0][bucket, way]["move"])
+
             score = score_from_tt(int(tt[0][bucket, way]["score"]), ply)
-            cutoff = (stored_depth >= depth and (
-                flag == TT_EXACT or
-                (flag == TT_LOWER and score >= beta) or
-                (flag == TT_UPPER and score <= alpha)
-            ))
+
+            cutoff = stored_depth >= depth and (
+                flag == TT_EXACT
+                or (flag == TT_LOWER and score >= beta)
+                or (flag == TT_UPPER and score <= alpha)
+            )
+
             return True, cutoff, score, best_move, stored_depth, flag
+
     return False, False, 0, 0, -1, -1
 
 
@@ -110,9 +137,9 @@ def store_tt(tt, key, depth, score, flag, best_move, ply):
     For collisions: prefer an empty slot, then the oldest/shallowest slot.
     """
     if depth < 0 or depth > 32767:
-        raise ValueError('TT depth outside int16 range')
+        raise ValueError("TT depth outside int16 range")
     if flag < TT_EXACT or flag > TT_UPPER:
-        raise ValueError('Invalid TT bound')
+        raise ValueError("Invalid TT bound")
     bucket = _bucket(tt, key)
     generation = int(tt[1][0])
 
@@ -122,15 +149,16 @@ def store_tt(tt, key, depth, score, flag, best_move, ply):
         if old_depth >= 0 and tt[0][bucket, way]["key"] == key:
             old_flag = int(tt[0][bucket, way]["flag"])
             old_age = int(tt[0][bucket, way]["age"])
-            replace = (depth > old_depth or
-                       (depth == old_depth and (flag == TT_EXACT or old_flag != TT_EXACT)) or
-                       old_age != generation)
+            replace = (
+                depth > old_depth
+                or (depth == old_depth and (flag == TT_EXACT or old_flag != TT_EXACT))
+                or old_age != generation
+            )
             if not replace:
                 if best_move != 0:
                     tt[0][bucket, way]["move"] = best_move
                 return
-            _write_slot(tt, bucket, way, key, depth, score, flag,
-                        best_move, ply, generation)
+            _write_slot(tt, bucket, way, key, depth, score, flag, best_move, ply, generation)
             return
 
     # 2. Find empty, else prefer stale slots and shallower results.
@@ -148,19 +176,17 @@ def store_tt(tt, key, depth, score, flag, best_move, ply):
         if priority < lowest_priority:
             lowest_priority = priority
             victim = way
-    _write_slot(tt, bucket, victim, key, depth, score, flag,
-                best_move, ply, generation)
+    _write_slot(tt, bucket, victim, key, depth, score, flag, best_move, ply, generation)
 
 
-@njit(inline='always')
-def _write_slot(tt, bucket, way, key, depth, score, flag,
-                best_move, ply, generation):
+@njit(inline="always")
+def _write_slot(tt, bucket, way, key, depth, score, flag, best_move, ply, generation):
     normalized = score_to_tt(score, ply)
     if normalized < -32768 or normalized > 32767:
-        raise ValueError('Packed TT score outside int16 range')
+        raise ValueError("Packed TT score outside int16 range")
     tt[0][bucket, way]["key"] = key
-    tt[0][bucket, way]['move'] = best_move
-    tt[0][bucket, way]['score'] = normalized
-    tt[0][bucket, way]['depth'] = depth
-    tt[0][bucket, way]['flag'] = flag
-    tt[0][bucket, way]['age'] = generation
+    tt[0][bucket, way]["move"] = best_move
+    tt[0][bucket, way]["score"] = normalized
+    tt[0][bucket, way]["depth"] = depth
+    tt[0][bucket, way]["flag"] = flag
+    tt[0][bucket, way]["age"] = generation
