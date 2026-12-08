@@ -3,33 +3,39 @@
 Run: py uci.py
 Only UCI messages are written to stdout. Diagnostics go to stderr.
 """
+
 from __future__ import annotations
 
 import sys
 import threading
-from time import perf_counter
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 
-from engine.board import START_FEN, SIDE, CASTLING, EN_PASSANT, board_to_fen, load_fen
+from engine.board import CASTLING, EN_PASSANT, SIDE, START_FEN, board_to_fen, load_fen
+from engine.deadline_watchdog import DeadlineWatchdog
 from engine.make_move import make_move, unmake_move
 from engine.movegen import generate_moves
 from engine.nnue import load_nnue
-from engine.search import MAX_PLY, MATE_SCORE, SearchContext, move_to_uci, search
-from engine.zobrist import compute_hash
-from engine.tt import create_tt, clear_tt
+from engine.search import MATE_SCORE, MAX_PLY, SearchContext, move_to_uci, search
 from engine.time_manager import TimeManager, allocate_time
-from engine.deadline_watchdog import DeadlineWatchdog
-
+from engine.tt import clear_tt, create_tt
+from engine.zobrist import compute_hash
 
 ENGINE_NAME = "PyChess NNUE v17.0.0"
 AUTHOR = "Empa2"
 MAX_MOVES = 256
 
 
+_stdout_lock = threading.Lock()
+
+
 def send(message):
-    print(message, flush=True)
+    """Write one complete UCI message without thread interleaving."""
+    with _stdout_lock:
+        sys.stdout.write(message + "\n")
+        sys.stdout.flush()
 
 
 def apply_uci_moves(fen: str, tokens: list[str]) -> tuple[str, tuple[int, ...]]:
@@ -118,11 +124,19 @@ def parse_go_budget(command: str, fen: str):
     side = fen.split()[1]
     remaining = params.get("wtime" if side == "w" else "btime")
     increment = params.get("winc" if side == "w" else "binc", 0)
-    budget = allocate_time(movetime=params.get("movetime"),
-                           infinite="infinite" in tokens,
-                           remaining=remaining, increment=increment,
-                           moves_to_go=params.get("movestogo", 30))
-    if budget.hard is None and "infinite" not in tokens and "depth" not in params and "nodes" not in params:
+    budget = allocate_time(
+        movetime=params.get("movetime"),
+        infinite="infinite" in tokens,
+        remaining=remaining,
+        increment=increment,
+        moves_to_go=params.get("movestogo", 30),
+    )
+    if (
+        budget.hard is None
+        and "infinite" not in tokens
+        and "depth" not in params
+        and "nodes" not in params
+    ):
         depth = 6
     return depth, budget, params.get("nodes")
 
@@ -136,9 +150,7 @@ def parse_go(command: str, fen: str):
 class UCIEngine:
     def __init__(self):
         self.fen, self.position_history = parse_position("position startpos")
-        self.net = str(
-            Path(__file__).resolve().parent / "nets" / "nnue_128_v1.bin"
-        )
+        self.net = str(Path(__file__).resolve().parent / "nets" / "nnue_128_v1.bin")
         self.nnue_weights = None
         self.hash_mb = 32
         self.transposition_table = None
@@ -189,8 +201,16 @@ class UCIEngine:
         depth, budget, node_limit = parse_go_budget(command, fen)
         # Explicit limits retain the V17b.2 policy, including mixed commands.
         tokens, params = _go_params(command)
-        adaptive = self.adaptive_time and not any(k in params for k in ('depth', 'nodes', 'movetime')) and 'infinite' not in tokens
-        manager = TimeManager(budget, started_at=started_at, adaptive=adaptive) if budget.hard is not None else None
+        adaptive = (
+            self.adaptive_time
+            and not any(k in params for k in ("depth", "nodes", "movetime"))
+            and "infinite" not in tokens
+        )
+        manager = (
+            TimeManager(budget, started_at=started_at, adaptive=adaptive)
+            if budget.hard is not None
+            else None
+        )
         try:
             nnue_weights = self._get_nnue_weights()
             transposition_table = self._get_transposition_table()
@@ -207,6 +227,7 @@ class UCIEngine:
         def run():
             best = None
             reported_nodes = None
+
             def report(result):
                 nonlocal best, reported_nodes
                 best = result["bestmove"]
@@ -222,21 +243,33 @@ class UCIEngine:
                     score_text = f"cp {score}"
                 pv = result.get("pv", ())
                 pv_text = " pv " + " ".join(pv) if pv else ""
-                send(f"info depth {result['depth']} score {score_text} "
-                     f"nodes {st.total_nodes} time {int(st.elapsed * 1000)} "
-                     f"nps {st.nps}{pv_text}")
+                send(
+                    f"info depth {result['depth']} score {score_text} "
+                    f"nodes {st.total_nodes} time {int(st.elapsed * 1000)} "
+                    f"nps {st.nps}{pv_text}"
+                )
 
             try:
-                result = search(fen=fen, nnue_weights=nnue_weights, max_depth=depth,
-                       transposition_table=transposition_table, search_context=search_context,
-                       verbose=False,
-                       stop_flag=flag, on_depth=report,
-                       position_history=position_history, node_limit=node_limit,
-                       time_manager=manager, collect_pv=True)
+                result = search(
+                    fen=fen,
+                    nnue_weights=nnue_weights,
+                    max_depth=depth,
+                    transposition_table=transposition_table,
+                    search_context=search_context,
+                    verbose=False,
+                    stop_flag=flag,
+                    on_depth=report,
+                    position_history=position_history,
+                    node_limit=node_limit,
+                    time_manager=manager,
+                    collect_pv=True,
+                )
                 if (node_limit is not None or manager is not None) and result is not None:
                     st = result["stats"]
                     if st.total_nodes != reported_nodes:
-                        send(f"info nodes {st.total_nodes} time {int(st.elapsed * 1000)} nps {st.nps}")
+                        send(
+                            f"info nodes {st.total_nodes} time {int(st.elapsed * 1000)} nps {st.nps}"
+                        )
                     best = result["bestmove"]
                 if best is None:
                     best = first_legal_move(fen)
@@ -257,8 +290,9 @@ class UCIEngine:
             if delay <= 0:
                 flag[0] = 1
             else:
-                timer = DeadlineWatchdog(manager.started_at + manager.budget.hard,
-                                         lambda: flag.__setitem__(0, 1))
+                timer = DeadlineWatchdog(
+                    manager.started_at + manager.budget.hard, lambda: flag.__setitem__(0, 1)
+                )
                 self.timer = timer
                 timer.start()
         self.thread.start()
@@ -277,23 +311,21 @@ class UCIEngine:
             send("option name AdaptiveTime type check default true")
             send("uciok")
         elif op == "isready":
-            if not self.warmed_up and not (
-                self.thread is not None and self.thread.is_alive()
-            ):
+            if not self.warmed_up and not (self.thread is not None and self.thread.is_alive()):
                 search(
                     fen=START_FEN,
                     nnue_weights=self._get_nnue_weights(),
                     max_depth=3,
                     tt_mb=1,
                     verbose=False,
-                    collect_pv=True
+                    collect_pv=True,
                 )
                 self.warmed_up = True
 
             send("readyok")
         elif op == "setoption":
             # UCI options may contain spaces in their values.
-            raw = command[len("setoption"):].strip()
+            raw = command[len("setoption") :].strip()
             if not raw.startswith("name "):
                 return True
             name_part, _, value = raw[5:].partition(" value ")
@@ -305,10 +337,10 @@ class UCIEngine:
                     self.transposition_table = None
                     self.hash_mb = size
             elif name_part == "AdaptiveTime":
-                if value.lower() not in ('true', 'false'):
-                    raise ValueError('AdaptiveTime must be true or false')
+                if value.lower() not in ("true", "false"):
+                    raise ValueError("AdaptiveTime must be true or false")
                 # Applies to the next go; an active manager owns its policy.
-                self.adaptive_time = value.lower() == 'true'
+                self.adaptive_time = value.lower() == "true"
             elif name_part == "Clear Hash":
                 self.stop(join=True)
                 self._clear_transposition_table()
